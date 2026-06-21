@@ -1,15 +1,10 @@
 import ollama
-import json
-
-def load_config():
-    with open("config.json", "r") as f:
-        return json.load(f)
+from jarvis.config import get
 
 class JarvisChat:
     def __init__(self):
-        config = load_config()
-        self.model = config["model"]
-        self.system_prompt = config["system_prompt"]
+        self.model = get("model","llama3.2")
+        self.system_prompt = get("system_prompt", "You are Jarvis, a helpful local AI assistant.")
         self.conversation_history = []
 
     def _build_messages(self, user_message):
@@ -82,29 +77,3 @@ class JarvisChat:
         total_chars = len(self.system_prompt)
         total_chars += sum(len(m["content"]) for m in self.conversation_history)
         return total_chars // 4  # rough chars-to-tokens conversion
-
-
-if __name__ == "__main__":
-    jarvis = JarvisChat()
-    print("Jarvis online.")
-    print("Commands: 'history', 'clear', 'tokens', 'quit'\n")
-
-    while True:
-        user_input = input("You: ").strip()
-
-        if not user_input:
-            continue
-        if user_input.lower() == "quit":
-            break
-        if user_input.lower() == "history":
-            jarvis.show_history()
-            continue
-        if user_input.lower() == "clear":
-            jarvis.clear_history()
-            continue
-        if user_input.lower() == "tokens":
-            estimate = jarvis.get_history_token_estimate()
-            print(f"[~{estimate} tokens in context]\n")
-            continue
-
-        jarvis.chat_streaming(user_input)
