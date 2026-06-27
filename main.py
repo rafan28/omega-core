@@ -4,7 +4,7 @@ from jarvis.memory import Memory
 
 def main():
     # Start activity tracker in background
-    tracker = ActivityTracker(poll_interval=5)
+    tracker = ActivityTracker(poll_interval=30)
     tracker.start()
 
     jarvis = JarvisChat()
