@@ -2,6 +2,7 @@ from jarvis.chat import JarvisChat
 from jarvis.tracker import ActivityTracker
 from jarvis.memory import Memory
 from jarvis.pipeline import EmbeddingPipeline
+from jarvis.context import ContextBuilder
 
 def main():
     tracker = ActivityTracker(poll_interval=30)
@@ -10,6 +11,7 @@ def main():
     jarvis = JarvisChat()
     memory = Memory()
     pipeline = EmbeddingPipeline()
+    context_builder = ContextBuilder()
 
     print("Jarvis online. Tracking your activity.")
     print("Commands: 'history', 'clear', 'tokens', 'status', 'recent', 'search <query>', 'embed', 'quit'\n")
@@ -52,13 +54,17 @@ def main():
                 print(f"Score: {r['score']} | {r['text']}")
             print()
             continue
-        if user_input.lower() == "indexinfo":
-            print(f"FAISS index size: {pipeline.embedder.faiss_index.ntotal}")
-            print(f"FAISS index type: {type(pipeline.embedder.faiss_index)}")
-            print(f"Metadata entries: {len(pipeline.embedder.metadata)}\n")
+        if user_input.lower().startswith("context "):
+            query = user_input[8:].strip()
+            ctx = context_builder.build_prompt_context(query)
+            print(f"\n=== Context for '{query}' ===")
+            print(ctx or "No context found.")
+            print()
             continue
 
-        jarvis.chat_streaming(user_input)
+        # For all normal chat messages — retrieve context and inject it
+        context = context_builder.build_prompt_context(user_input)
+        jarvis.chat_streaming(user_input, context=context)
 
 if __name__ == "__main__":
     main()
