@@ -52,6 +52,11 @@ def main():
                 print(f"Score: {r['score']} | {r['text']}")
             print()
             continue
+        if user_input.lower() == "indexinfo":
+            print(f"FAISS index size: {pipeline.embedder.faiss_index.ntotal}")
+            print(f"FAISS index type: {type(pipeline.embedder.faiss_index)}")
+            print(f"Metadata entries: {len(pipeline.embedder.metadata)}\n")
+            continue
 
         jarvis.chat_streaming(user_input)
 

@@ -39,18 +39,19 @@ class ActivityTracker:
             return None, None
 
     def _infer_project(self, app_name, window_title):
-        """Try to infer the active project from the window title."""
         if not window_title:
             return None
 
-        # VS Code puts the folder name in the title like "chat.py - jarvis-core"
         if app_name in ["Code", "code"]:
             parts = window_title.split(" - ")
-            if len(parts) >= 2:
+            # title format: "file.py - project - Visual Studio Code"
+            # we want the second to last part, not the last
+            if len(parts) >= 3:
+                return parts[-2].strip()
+            elif len(parts) == 2:
                 return parts[-1].strip()
 
-        # Terminal often shows the current directory
-        if app_name in ["WindowsTerminal", "powershell", "cmd"]:
+        if app_name in ["WindowsTerminal",             "powershell", "cmd"]:
             parts = window_title.split(" - ")
             if len(parts) >= 2:
                 return parts[-1].strip()

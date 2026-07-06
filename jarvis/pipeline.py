@@ -1,3 +1,6 @@
+from datetime import date
+from turtle import title
+
 from jarvis.memory import Memory
 from jarvis.embedder import Embedder
 
@@ -7,20 +10,41 @@ class EmbeddingPipeline:
         self.embedder = Embedder()
 
     def _build_text_for_entry(self, entry):
-        """Convert an activity log entry into a single string to embed."""
-        parts = []
+        """Convert an activity log entry into natural language for better embeddings."""
+        app = entry.get("app_name", "")
+        title = entry.get("window_title", "")
+        project = entry.get("project", "")
+        date = entry.get("timestamp", "")[:10]
 
-        if entry.get("app_name"):
-            parts.append(f"App: {entry['app_name']}")
-        if entry.get("window_title"):
-            parts.append(f"Window: {entry['window_title']}")
-        if entry.get("project"):
-            parts.append(f"Project: {entry['project']}")
-        if entry.get("timestamp"):
-            # just the date part
-            parts.append(f"Date: {entry['timestamp'][:10]}")
+        # Normalize app names to natural language
+        app_descriptions = {
+        "Code": "writing code in VS Code",
+        "code": "writing code in VS Code", 
+        "VS Code": "writing code in VS Code",
+        "chrome": "browsing the web in Chrome",
+        "Chrome": "browsing the web in Chrome",
+        "WindowsTerminal": "using the terminal",
+        "powershell": "using PowerShell terminal",
+        "Obsidian": "writing notes in Obsidian",
+        "Discord": "chatting on Discord",
+        }
 
-        return " | ".join(parts)
+        app_desc = app_descriptions.get(app, f"using {app}")
+
+        parts = [app_desc]
+
+        if title:
+            clean_title = title.replace(" - Visual Studio Code", "").strip()
+            clean_title = clean_title.replace("●", "").strip()  # remove unsaved indicator
+            parts.append(f"working on {clean_title}")
+
+        if project and project != "Visual Studio Code":
+            parts.append(f"in project {project}")
+
+        if date:
+            parts.append(f"on {date}")
+
+        return ". ".join(parts)
 
     def embed_recent(self, limit=50):
         """Embed the most recent N activity entries that haven't been embedded yet."""
