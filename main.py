@@ -3,18 +3,30 @@ from jarvis.tracker import ActivityTracker
 from jarvis.memory import Memory
 from jarvis.pipeline import EmbeddingPipeline
 from jarvis.context import ContextBuilder
+from jarvis.summarizer import DailySummarizer
+from jarvis.scheduler import JarvisScheduler
 
 def main():
+    # Start tracker
     tracker = ActivityTracker(poll_interval=30)
     tracker.start()
 
+    # Initialize components
     jarvis = JarvisChat()
     memory = Memory()
     pipeline = EmbeddingPipeline()
     context_builder = ContextBuilder()
+    summarizer = DailySummarizer()
+
+    # Start scheduler
+    scheduler = JarvisScheduler()
+    scheduler.schedule_daily_summary(summarizer, hour=23, minute=30)
+    scheduler.schedule_embed_sync(pipeline, interval_minutes=15)
+    scheduler.start()
 
     print("Jarvis online. Tracking your activity.")
-    print("Commands: 'history', 'clear', 'tokens', 'status', 'recent', 'search <query>', 'embed', 'quit'\n")
+    print("Commands: 'history', 'clear', 'tokens', 'status', 'recent',")
+    print("          'search <query>', 'embed', 'summarize', 'summaries', 'quit'\n")
 
     while True:
         user_input = input("You: ").strip()
@@ -23,6 +35,7 @@ def main():
             continue
         if user_input.lower() == "quit":
             tracker.stop()
+            scheduler.stop()
             break
         if user_input.lower() == "history":
             jarvis.show_history()
@@ -54,15 +67,22 @@ def main():
                 print(f"Score: {r['score']} | {r['text']}")
             print()
             continue
-        if user_input.lower().startswith("context "):
-            query = user_input[8:].strip()
-            ctx = context_builder.build_prompt_context(query)
-            print(f"\n=== Context for '{query}' ===")
-            print(ctx or "No context found.")
-            print()
+        if user_input.lower() == "summarize":
+            summary = summarizer.summarize_day()
+            if summary:
+                print(f"\nToday's summary:\n{summary}\n")
+            continue
+        if user_input.lower() == "summaries":
+            recent = summarizer.get_recent_summaries(7)
+            if not recent:
+                print("No summaries yet.\n")
+            else:
+                print("\n=== Recent Summaries ===")
+                for s in recent:
+                    print(f"{s['date']}: {s['summary']}\n")
             continue
 
-        # For all normal chat messages — retrieve context and inject it
+        # Normal chat with RAG context
         context = context_builder.build_prompt_context(user_input)
         jarvis.chat_streaming(user_input, context=context)
 

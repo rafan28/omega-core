@@ -1,11 +1,13 @@
 from jarvis.memory import Memory
 from jarvis.pipeline import EmbeddingPipeline
 from datetime import datetime, timedelta
+from jarvis.summarizer import DailySummarizer
 
 class ContextBuilder:
     def __init__(self):
         self.memory = Memory()
         self.pipeline = EmbeddingPipeline()
+        self.summarizer = DailySummarizer()
 
     def get_relevant_context(self, query, top_k=5):
         """
@@ -78,6 +80,10 @@ class ContextBuilder:
         today_ctx = self.get_todays_context()
         if today_ctx:
             parts.append(today_ctx)
+        
+        week_overview = self.summarizer.get_week_overview()
+        if week_overview:
+            parts.append(week_overview)
 
         # Add semantically relevant entries
         relevant = self.get_relevant_context(user_query, top_k=5)
