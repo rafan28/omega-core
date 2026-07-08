@@ -1,3 +1,5 @@
+from sched import scheduler
+
 from jarvis.chat import JarvisChat
 from jarvis.tracker import ActivityTracker
 from jarvis.memory import Memory
@@ -6,10 +8,11 @@ from jarvis.context import ContextBuilder
 from jarvis.summarizer import DailySummarizer
 from jarvis.scheduler import JarvisScheduler
 from jarvis.projects import ProjectManager
+from jarvis.config import get
 
 def main():
     # Start tracker
-    tracker = ActivityTracker(poll_interval=30)
+    tracker = ActivityTracker(poll_interval=get("tracker_poll_interval", 30))
     tracker.start()
 
     # Initialize components
@@ -22,8 +25,8 @@ def main():
 
     # Start scheduler
     scheduler = JarvisScheduler()
-    scheduler.schedule_daily_summary(summarizer, hour=23, minute=30)
-    scheduler.schedule_embed_sync(pipeline, interval_minutes=15)
+    scheduler.schedule_daily_summary(summarizer, hour=get("summary_hour", 23), minute=get("summary_minute", 30))
+    scheduler.schedule_embed_sync(pipeline, interval_minutes=get("embed_sync_interval_minutes", 15))
     scheduler.start()
 
     print("Jarvis online. Tracking your activity.")
