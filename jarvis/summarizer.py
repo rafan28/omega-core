@@ -33,33 +33,22 @@ class DailySummarizer:
         return "\n".join(lines)
 
     def summarize_day(self, date_str=None):
-        """
-        Generate and store a summary for a given date.
-        Defaults to today if no date given.
-        """
         if date_str is None:
             date_str = datetime.now().strftime("%Y-%m-%d")
 
-        # Check if summary already exists
         existing = self.memory.get_session_summary(date_str)
         if existing:
             print(f"[Summarizer] Summary for {date_str} already exists.")
             return existing["summary"]
 
-        # Get all activity for that day
         entries = self.memory.get_activity_by_date(date_str)
-
         if not entries:
             print(f"[Summarizer] No activity found for {date_str}.")
             return None
 
-        # Calculate total time
         total_seconds = sum(e.get("duration_sec", 0) for e in entries)
-
-        # Format entries for prompt
         activity_text = self._format_entries_for_prompt(entries)
 
-        # Ask LLM to summarize
         prompt = (
             f"Here is a log of computer activity for {date_str}:\n\n"
             f"{activity_text}\n\n"
@@ -70,12 +59,21 @@ class DailySummarizer:
         )
 
         print(f"[Summarizer] Generating summary for {date_str} ({len(entries)} entries)...")
-        summary = self.chat.chat(prompt)
 
-        # Store in database
+        try:
+            summary = self.chat.chat(prompt)
+        except Exception as e:
+            print(f"[Summarizer] LLM error: {e}")
+            return None
+
+        # Guard: don't store empty summaries
+        if not summary or not summary.strip():
+            print("[Summarizer] LLM returned empty summary, skipping.")
+            return None
+
+        summary = summary.strip()
         self.memory.save_session_summary(date_str, summary, total_seconds)
 
-        # Also embed the summary so it's searchable
         summary_embed_id = f"summary_{date_str}"
         embed_text = f"Daily summary for {date_str}: {summary}"
         self.pipeline.embedder.add_entry(summary_embed_id, embed_text)

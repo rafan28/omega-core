@@ -212,13 +212,25 @@ class Memory:
         cursor = conn.cursor()
         now = datetime.now().isoformat()
 
+        # First check if the record exists
         cursor.execute("""
-            INSERT INTO project_files (project_name, filename, last_seen, times_seen)
-            VALUES (?, ?, ?, 1)
-            ON CONFLICT DO UPDATE SET
-                last_seen = excluded.last_seen,
-                times_seen = times_seen + 1
+            SELECT id FROM project_files
+            WHERE project_name = ? AND filename = ?
         """, (project_name, filename))
+
+        existing = cursor.fetchone()
+
+        if existing:
+            cursor.execute("""
+                UPDATE project_files
+                SET last_seen = ?, times_seen = times_seen + 1
+                WHERE project_name = ? AND filename = ?
+            """, (now, project_name, filename))
+        else:
+            cursor.execute("""
+                INSERT INTO project_files (project_name, filename, last_seen, times_seen)
+                VALUES (?, ?, ?, 1)
+            """, (project_name, filename, now))
 
         conn.commit()
         conn.close()

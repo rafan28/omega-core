@@ -24,25 +24,18 @@ class ProjectManager:
                 self.memory.upsert_project_file(project_name, filename)
 
     def _extract_filename(self, window_title):
-        """
-        Extract just the filename from a VS Code window title.
-        'chat.py - jarvis-core - Visual Studio Code' → 'chat.py'
-        '● memory.py - jarvis-core - Visual Studio Code' → 'memory.py'
-        """
         if not window_title:
             return None
-
-        # Remove unsaved indicator and VS Code suffix
-        clean = window_title.replace("●", "").strip()
-        clean = clean.replace(" - Visual Studio Code", "").strip()
-
-        parts = clean.split(" - ")
-        if parts:
-            filename = parts[0].strip()
-            # Make sure it looks like a file (has an extension)
-            if "." in filename and len(filename) < 50:
-                return filename
-
+        try:
+            clean = window_title.replace("●", "").strip()
+            clean = clean.replace(" - Visual Studio Code", "").strip()
+            parts = clean.split(" - ")
+            if parts:
+                filename = parts[0].strip()
+                if "." in filename and len(filename) < 50 and "/" not in filename and "\\" not in filename:
+                    return filename
+        except Exception:
+            return None
         return None
 
     def get_current_project_context(self):
