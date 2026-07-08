@@ -5,6 +5,7 @@ from jarvis.pipeline import EmbeddingPipeline
 from jarvis.context import ContextBuilder
 from jarvis.summarizer import DailySummarizer
 from jarvis.scheduler import JarvisScheduler
+from jarvis.projects import ProjectManager
 
 def main():
     # Start tracker
@@ -17,6 +18,7 @@ def main():
     pipeline = EmbeddingPipeline()
     context_builder = ContextBuilder()
     summarizer = DailySummarizer()
+    project_manager = ProjectManager()
 
     # Start scheduler
     scheduler = JarvisScheduler()
@@ -26,7 +28,7 @@ def main():
 
     print("Jarvis online. Tracking your activity.")
     print("Commands: 'history', 'clear', 'tokens', 'status', 'recent',")
-    print("          'search <query>', 'embed', 'summarize', 'summaries', 'quit'\n")
+    print("          'search <query>', 'embed', 'summarize', 'summaries','projects', 'project <name>', 'quit'\n")
 
     while True:
         user_input = input("You: ").strip()
@@ -80,6 +82,16 @@ def main():
                 print("\n=== Recent Summaries ===")
                 for s in recent:
                     print(f"{s['date']}: {s['summary']}\n")
+            continue
+        if user_input.lower() == "projects":
+            print("\n=== Projects ===")
+            print(project_manager.list_projects())
+            print()
+            continue
+
+        if user_input.lower().startswith("project "):
+            name = user_input[8:].strip()
+            print(f"\n{project_manager.get_project_summary(name)}\n")
             continue
 
         # Normal chat with RAG context
