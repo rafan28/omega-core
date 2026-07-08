@@ -19,27 +19,51 @@ class Memory:
         return conn
 
     def _init_db(self):
-        """Create tables if they don't exist yet."""
         conn = self._get_connection()
         cursor = conn.cursor()
 
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS activity_log (
-                id           INTEGER PRIMARY KEY AUTOINCREMENT,
-                timestamp    TEXT NOT NULL,
-                app_name     TEXT NOT NULL,
-                window_title TEXT,
-                project      TEXT,
-                duration_sec INTEGER DEFAULT 0
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp    TEXT NOT NULL,
+            app_name     TEXT NOT NULL,
+            window_title TEXT,
+            project      TEXT,
+            duration_sec INTEGER DEFAULT 0
             )
         """)
 
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS sessions (
-                id         INTEGER PRIMARY KEY AUTOINCREMENT,
-                date       TEXT NOT NULL,
-                summary    TEXT,
-                total_time INTEGER DEFAULT 0
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            date       TEXT NOT NULL,
+            summary    TEXT,
+            total_time INTEGER DEFAULT 0
+            )
+        """)
+
+        # New table — projects as first-class entities
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS projects (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            name          TEXT NOT NULL UNIQUE,
+            path          TEXT,
+            first_seen    TEXT NOT NULL,
+            last_active   TEXT NOT NULL,
+            total_seconds INTEGER DEFAULT 0,
+            file_count    INTEGER DEFAULT 0,
+            notes         TEXT
+            )
+        """)
+
+        # New table — files associated with projects
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS project_files (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            project_name TEXT NOT NULL,
+            filename    TEXT NOT NULL,
+            last_seen   TEXT NOT NULL,
+            times_seen  INTEGER DEFAULT 1
             )
         """)
 
@@ -156,6 +180,103 @@ class Memory:
         cursor.execute("""
             SELECT * FROM sessions WHERE date = ?
         """, (date_str,))
+
+        row = cursor.fetchone()
+        conn.close()
+        return dict(row) if row else None
+    
+    def upsert_project(self, name, path=None, duration_sec=0):
+        """
+        Insert a new project or update an existing one.
+        UPSERT = UPDATE if exists, INSERT if not.
+        """
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        now = datetime.now().isoformat()
+
+        cursor.execute("""
+            INSERT INTO projects (name, path, first_seen, last_active, total_seconds)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(name) DO UPDATE SET
+                last_active = excluded.last_active,
+                total_seconds = total_seconds + excluded.total_seconds,
+                path = COALESCE(excluded.path, path)
+        """, (name, path, now, now, duration_sec))
+
+        conn.commit()
+        conn.close()
+
+    def upsert_project_file(self, project_name, filename):
+        """Track a file as belonging to a project."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        now = datetime.now().isoformat()
+
+        cursor.execute("""
+            INSERT INTO project_files (project_name, filename, last_seen, times_seen)
+            VALUES (?, ?, ?, 1)
+            ON CONFLICT DO UPDATE SET
+                last_seen = excluded.last_seen,
+                times_seen = times_seen + 1
+        """, (project_name, filename))
+
+        conn.commit()
+        conn.close()
+
+    def get_all_projects(self):
+        """Get all known projects ordered by most recently active."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+
+        cursor.execute("""
+            SELECT * FROM projects
+            ORDER BY last_active DESC
+        """)
+
+        rows = cursor.fetchall()
+        conn.close()
+        return [dict(row) for row in rows]
+
+    def get_project(self, name):
+        """Get a single project by name."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+
+        cursor.execute("SELECT * FROM projects WHERE name = ?", (name,))
+        row = cursor.fetchone()
+        conn.close()
+        return dict(row) if row else None
+
+    def get_project_files(self, project_name, limit=20):
+        """Get files associated with a project, most seen first."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+
+        cursor.execute("""
+            SELECT * FROM project_files
+            WHERE project_name = ?
+            ORDER BY times_seen DESC
+            LIMIT ?
+        """, (project_name, limit))
+
+        rows = cursor.fetchall()
+        conn.close()
+        return [dict(row) for row in rows]
+
+    def get_most_active_project(self, days=7):
+        """Get the project with the most time logged in the last N days."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+
+        cursor.execute("""
+            SELECT project, SUM(duration_sec) as total
+            FROM activity_log
+            WHERE project IS NOT NULL
+            AND timestamp >= datetime('now', ?)
+            GROUP BY project
+            ORDER BY total DESC
+            LIMIT 1
+        """, (f"-{days} days",))
 
         row = cursor.fetchone()
         conn.close()
