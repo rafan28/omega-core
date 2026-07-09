@@ -1,0 +1,113 @@
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from contextlib import asynccontextmanager
+
+from jarvis.tracker import ActivityTracker
+from jarvis.memory import Memory
+from jarvis.pipeline import EmbeddingPipeline
+from jarvis.context import ContextBuilder
+from jarvis.summarizer import DailySummarizer
+from jarvis.scheduler import JarvisScheduler
+from jarvis.projects import ProjectManager
+from jarvis.config import get
+
+# ─── Shared state ─────────────────────────────────────────────────
+# These objects are created once and shared across all requests
+
+tracker = None
+memory = None
+pipeline = None
+context_builder = None
+summarizer = None
+scheduler = None
+project_manager = None
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """
+    Startup and shutdown logic.
+    Code before yield runs on startup.
+    Code after yield runs on shutdown.
+    """
+    global tracker, memory, pipeline, context_builder
+    global summarizer, scheduler, project_manager
+
+    print("[API] Starting Jarvis Core...")
+
+    # Initialize all components
+    memory = Memory()
+    pipeline = EmbeddingPipeline()
+    context_builder = ContextBuilder()
+    summarizer = DailySummarizer()
+    project_manager = ProjectManager()
+
+    # Start tracker
+    tracker = ActivityTracker(
+        poll_interval=get("tracker_poll_interval", 30)
+    )
+    tracker.start()
+
+    # Start scheduler
+    scheduler = JarvisScheduler()
+    scheduler.schedule_daily_summary(
+        summarizer,
+        hour=get("summary_hour", 23),
+        minute=get("summary_minute", 30)
+    )
+    scheduler.schedule_embed_sync(
+        pipeline,
+        interval_minutes=get("embed_sync_interval_minutes", 15)
+    )
+    scheduler.start()
+
+    print("[API] Jarvis Core online.")
+    yield  # API is now running and handling requests
+
+    # Shutdown
+    print("[API] Shutting down...")
+    tracker.stop()
+    scheduler.stop()
+    print("[API] Shutdown complete.")
+
+
+# ─── App creation ─────────────────────────────────────────────────
+
+app = FastAPI(
+    title="Jarvis Core API",
+    description="Local AI operating layer for Windows",
+    version="0.1.0",
+    lifespan=lifespan
+)
+
+# Allow requests from any origin (needed for future UI)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# ─── Import routes ────────────────────────────────────────────────
+
+from api.routes import chat, memory as memory_routes, context
+
+app.include_router(chat.router, prefix="/chat", tags=["Chat"])
+app.include_router(memory_routes.router, prefix="/memory", tags=["Memory"])
+app.include_router(context.router, prefix="/context", tags=["Context"])
+
+
+# ─── Root endpoint ────────────────────────────────────────────────
+
+@app.get("/")
+async def root():
+    return {
+        "name": "Jarvis Core API",
+        "version": "0.1.0",
+        "status": "online",
+        "docs": "/docs"
+    }
+
+@app.get("/health")
+async def health():
+    return {"status": "healthy"}
