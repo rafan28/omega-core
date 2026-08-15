@@ -89,22 +89,59 @@ class Memory:
         conn.commit()
         conn.close()
 
-    def get_recent_activity(self, limit=20):
-        """Get the most recent activity entries."""
+    def get_recent_activity(self, limit=20, offset=0, app_name=None, project=None):
+        """
+        Get recent activity entries with optional filtering and pagination.
+        
+        Args:
+            limit: max entries to return
+            offset: entries to skip (for pagination)
+            app_name: filter by application name
+            project: filter by project name
+        """
         conn = self._get_connection()
         cursor = conn.cursor()
 
-        cursor.execute("""
-            SELECT * FROM activity_log
-            ORDER BY timestamp DESC
-            LIMIT ?
-        """, (limit,))
+        # Build query dynamically based on filters
+        query = "SELECT * FROM activity_log WHERE 1=1"
+        params = []
 
+        if app_name:
+            query += " AND app_name = ?"
+            params.append(app_name)
+
+        if project:
+            query += " AND project = ?"
+            params.append(project)
+
+        query += " ORDER BY timestamp DESC LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
+
+        cursor.execute(query, params)
         rows = cursor.fetchall()
         conn.close()
-
-        # Convert Row objects to plain dictionaries
         return [dict(row) for row in rows]
+
+    def get_activity_count(self, app_name=None, project=None):
+        """Get total count of activity entries (for pagination metadata)."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+
+        query = "SELECT COUNT(*) as count FROM activity_log WHERE 1=1"
+        params = []
+
+        if app_name:
+            query += " AND app_name = ?"
+            params.append(app_name)
+
+        if project:
+            query += " AND project = ?"
+            params.append(project)
+
+        cursor.execute(query, params)
+        row = cursor.fetchone()
+        conn.close()
+        return dict(row)["count"] if row else 0
 
     def get_activity_by_date(self, date_str):
         """Get all activity for a specific date (format: YYYY-MM-DD)."""
