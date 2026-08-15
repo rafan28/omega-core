@@ -113,4 +113,44 @@ async def root():
 
 @app.get("/health")
 async def health():
-    return {"status": "healthy"}
+    """
+    Detailed health check.
+    Returns status of all Jarvis components.
+    """
+    health_status = {
+        "status": "healthy",
+        "components": {}
+    }
+
+    # Check tracker
+    try:
+        status = tracker.get_status() if tracker else None
+        health_status["components"]["tracker"] = {
+            "status": "running" if status and status.get("status") == "running" else "stopped"
+        }
+    except Exception as e:
+        health_status["components"]["tracker"] = {"status": "error", "detail": str(e)}
+
+    # Check memory (SQLite)
+    try:
+        count = memory.get_activity_count() if memory else 0
+        health_status["components"]["memory"] = {
+            "status": "ok",
+            "activity_entries": count
+        }
+    except Exception as e:
+        health_status["components"]["memory"] = {"status": "error", "detail": str(e)}
+        health_status["status"] = "degraded"
+
+    # Check embedder
+    try:
+        size = pipeline.embedder.get_index_size() if pipeline else 0
+        health_status["components"]["embedder"] = {
+            "status": "ok",
+            "index_size": size
+        }
+    except Exception as e:
+        health_status["components"]["embedder"] = {"status": "error", "detail": str(e)}
+        health_status["status"] = "degraded"
+
+    return health_status
