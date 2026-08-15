@@ -1,7 +1,6 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
-
 from jarvis.tracker import ActivityTracker
 from jarvis.memory import Memory
 from jarvis.pipeline import EmbeddingPipeline
@@ -10,6 +9,9 @@ from jarvis.summarizer import DailySummarizer
 from jarvis.scheduler import JarvisScheduler
 from jarvis.projects import ProjectManager
 from jarvis.config import get
+from api.middleware import APIKeyMiddleware
+
+
 
 # ─── Shared state ─────────────────────────────────────────────────
 # These objects are created once and shared across all requests
@@ -87,6 +89,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(APIKeyMiddleware)
 
 # ─── Import routes ────────────────────────────────────────────────
 

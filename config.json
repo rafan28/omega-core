@@ -7,5 +7,6 @@
     "summary_hour": 23,
     "summary_minute": 30,
     "max_recent_activity": 20,
-    "search_top_k": 5
+    "search_top_k": 5,
+    "api_key": "jarvis-dev-key-change-in-production"
 }
