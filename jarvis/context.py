@@ -5,10 +5,14 @@ from jarvis.projects import ProjectManager
 from datetime import datetime
 
 class ContextBuilder:
-    def __init__(self):
+    def __init__(self, pipeline=None):
         self.memory = Memory()
-        self.pipeline = EmbeddingPipeline()
-        self.summarizer = DailySummarizer()
+        if pipeline:
+            self.pipeline = pipeline
+        else:
+            from jarvis.pipeline import EmbeddingPipeline
+            self.pipeline = EmbeddingPipeline()
+        self.summarizer = DailySummarizer(pipeline=self.pipeline)
         self.project_manager = ProjectManager()
 
     def get_relevant_context(self, query, top_k=5):

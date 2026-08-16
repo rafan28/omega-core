@@ -44,7 +44,7 @@ async def get_system_status(
         "tracker": tracker_status,
         "embedder": {
             "index_size": pipeline.embedder.get_index_size(),
-            "model": pipeline.embedder.model.get_sentence_embedding_dimension()
+            "model": pipeline.embedder.model.get_embedding_dimension()
             if hasattr(pipeline.embedder, 'model') else None
         },
         "system": "online"

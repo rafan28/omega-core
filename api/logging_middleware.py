@@ -20,7 +20,7 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
         start_time = time.time()
 
         api_logger.info(
-            f"[{request_id}] → {request.method} {request.url.path} "
+            f"[{request_id}] >> {request.method} {request.url.path} "
             f"| client: {request.client.host if request.client else 'unknown'}"
         )
 
@@ -34,7 +34,7 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
         status = response.status_code
 
         log_fn = api_logger.info if status < 400 else api_logger.warning
-        log_fn(f"[{request_id}] ← {status} | {duration_ms}ms")
+        log_fn(f"[{request_id}] << {status} | {duration_ms}ms")
 
         response.headers["X-Request-ID"] = request_id
         return response

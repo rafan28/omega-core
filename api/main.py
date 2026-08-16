@@ -30,30 +30,22 @@ project_manager = None
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """
-    Startup and shutdown logic.
-    Code before yield runs on startup.
-    Code after yield runs on shutdown.
-    """
     global tracker, memory, pipeline, context_builder
     global summarizer, scheduler, project_manager
 
     print("[API] Starting Jarvis Core...")
 
-    # Initialize all components
     memory = Memory()
-    pipeline = EmbeddingPipeline()
-    context_builder = ContextBuilder()
-    summarizer = DailySummarizer()
+    pipeline = EmbeddingPipeline()  # created ONCE
+
+    # Pass the shared pipeline in — no second load
+    summarizer = DailySummarizer(pipeline=pipeline)
+    context_builder = ContextBuilder(pipeline=pipeline)
     project_manager = ProjectManager()
 
-    # Start tracker
-    tracker = ActivityTracker(
-        poll_interval=get("tracker_poll_interval", 30)
-    )
+    tracker = ActivityTracker(poll_interval=get("tracker_poll_interval", 30))
     tracker.start()
 
-    # Start scheduler
     scheduler = JarvisScheduler()
     scheduler.schedule_daily_summary(
         summarizer,
@@ -67,9 +59,8 @@ async def lifespan(app: FastAPI):
     scheduler.start()
 
     print("[API] Jarvis Core online.")
-    yield  # API is now running and handling requests
+    yield
 
-    # Shutdown
     print("[API] Shutting down...")
     tracker.stop()
     scheduler.stop()

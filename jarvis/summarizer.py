@@ -4,10 +4,15 @@ from jarvis.chat import JarvisChat
 from jarvis.pipeline import EmbeddingPipeline
 
 class DailySummarizer:
-    def __init__(self):
+    def __init__(self, pipeline=None):
         self.memory = Memory()
         self.chat = JarvisChat()
-        self.pipeline = EmbeddingPipeline()
+        # Use shared pipeline if provided, otherwise create own
+        if pipeline:
+            self.pipeline = pipeline
+        else:
+            from jarvis.pipeline import EmbeddingPipeline
+            self.pipeline = EmbeddingPipeline()
 
     def _format_entries_for_prompt(self, entries):
         """Convert activity entries into a readable list for the LLM."""
