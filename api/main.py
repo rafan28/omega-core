@@ -10,7 +10,11 @@ from jarvis.scheduler import JarvisScheduler
 from jarvis.projects import ProjectManager
 from jarvis.config import get
 from api.middleware import APIKeyMiddleware
-
+from api.logging_middleware import RequestLoggingMiddleware
+from api.rate_limiter import RateLimiterMiddleware
+from fastapi import Request as FastAPIRequest
+from fastapi.responses import JSONResponse
+from jarvis.logger import api_logger
 
 
 # ─── Shared state ─────────────────────────────────────────────────
@@ -90,7 +94,23 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.add_middleware(APIKeyMiddleware)
+app.add_middleware(RequestLoggingMiddleware)
+app.add_middleware(RateLimiterMiddleware, requests_per_minute=60)
 
+@app.exception_handler(Exception)
+async def global_exception_handler(request: FastAPIRequest, exc: Exception):
+    """Catch all unhandled exceptions and return clean error responses."""
+    api_logger.error(
+        f"Unhandled error on {request.method} {request.url.path}: "
+        f"{type(exc).__name__}: {str(exc)}"
+    )
+    return JSONResponse(
+        status_code=500,
+        content={
+            "detail": "Internal server error",
+            "type": type(exc).__name__
+        }
+    )
 # ─── Import routes ────────────────────────────────────────────────
 
 from api.routes import chat, memory as memory_routes, context

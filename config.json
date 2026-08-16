@@ -8,5 +8,6 @@
     "summary_minute": 30,
     "max_recent_activity": 20,
     "search_top_k": 5,
-    "api_key": null
+    "api_key": null,
+    "requests_per_minute": 60
 }

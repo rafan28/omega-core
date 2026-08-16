@@ -1,55 +1,59 @@
-# omega Core
+# Jarvis Core
 
-A local AI operating layer for Windows that understands what you're working on, remembers your activity, and helps you continue, search, and automate tasks using natural language.
+A local AI operating layer for Windows that understands what you're working on, 
+remembers your activity, and helps you continue, search, and automate tasks 
+using natural language.
 
-## What it does
+## Current Status
 
-- Runs a local LLM via Ollama (no cloud, no API costs)
-- Maintains conversation history within a session
-- Streaming responses in real time
-- Modular architecture built to support memory, actions, and semantic search
+**Phase 2 complete** — Memory system fully built.
 
-## Tech stack
-
-- Python 3.11+
-- Ollama (local LLM inference)
-- llama3.2 (default model)
-- pytest (testing)
+- [x] Local LLM via Ollama (streaming, multi-turn)
+- [x] Real-time Windows activity tracking
+- [x] SQLite activity log with project detection
+- [x] Semantic embeddings (sentence-transformers)
+- [x] Vector search via FAISS
+- [x] RAG pipeline — LLM answers from activity history
+- [x] Daily AI-generated summaries
+- [x] Project registry with file tracking
+- [ ] FastAPI backend (Days 17-22)
+- [ ] Action engine (Days 23-27)
+- [ ] Docker + portfolio polish (Days 28-30)
 
 ## Setup
 
 1. Install [Ollama](https://ollama.com) and pull a model:
-    ollama pull llama3.2
-2. Clone the repo and set up the environment:
-    git clone https://github.com/YOUR_USERNAME/jarvis-core
+ollama pull llama3.2
 
-    cd jarvis-core
+2. Clone and set up environment:
+git clone https://github.com/YOUR_USERNAME/jarvis-core
+cd jarvis-core
+python -m venv venv
+venv\Scripts\activate
+pip install -r requirements.txt
 
-    python -m venv venv
-
-    venv\Scripts\activate
-
-    pip install -r requirements.txt
 3. Run Jarvis:
-    python main.py
+python main.py
 
-## Project structure
-jarvis-core/
+## Commands
 
-jarvis/
+| Command | Description |
+|---------|-------------|
+| `embed` | Index recent activity for semantic search |
+| `search <query>` | Semantic search over activity history |
+| `recent` | Show last 5 activity entries |
+| `projects` | List all tracked projects |
+| `project <name>` | Detailed view of a specific project |
+| `summarize` | Generate today's AI summary |
+| `summaries` | Show last 7 days of summaries |
+| `status` | Show tracker status |
+| `tokens` | Show context window usage |
 
-init.py     # package init
+## Architecture
 
-chat.py         # LLM communication layer
+See [notes/architecture.md](notes/architecture.md) for full system diagram.
 
-config.py       # configuration loader
+## Tech Stack
 
-tests/
-
-test_config.py
-
-test_chat.py
-
-main.py           # entry point
-
-config.json       # model and prompt settings
+Python · Ollama · llama3.2 · SQLite · FAISS · sentence-transformers · 
+APScheduler · pywin32 · psutil · pytest
