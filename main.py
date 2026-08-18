@@ -1,5 +1,3 @@
-from sched import scheduler
-
 from jarvis.chat import JarvisChat
 from jarvis.tracker import ActivityTracker
 from jarvis.memory import Memory
@@ -9,6 +7,8 @@ from jarvis.summarizer import DailySummarizer
 from jarvis.scheduler import JarvisScheduler
 from jarvis.projects import ProjectManager
 from jarvis.config import get
+from jarvis.workspaces import WorkspaceManager
+from jarvis.actions import get_system_info, open_application
 
 def main():
     # Start tracker
@@ -22,6 +22,7 @@ def main():
     context_builder = ContextBuilder()
     summarizer = DailySummarizer()
     project_manager = ProjectManager()
+    workspace_manager = WorkspaceManager()
 
     # Start scheduler
     scheduler = JarvisScheduler()
@@ -31,7 +32,7 @@ def main():
 
     print("Jarvis online. Tracking your activity.")
     print("Commands: 'history', 'clear', 'tokens', 'status', 'recent',")
-    print("          'search <query>', 'embed', 'summarize', 'summaries','projects', 'project <name>', 'quit'\n")
+    print("          'search <query>', 'embed', 'summarize', 'summaries','projects', 'project <name>', 'workspaces', 'workspace <name>', 'sysinfo', 'quit'\n")
 
     while True:
         user_input = input("You: ").strip()
@@ -95,6 +96,41 @@ def main():
         if user_input.lower().startswith("project "):
             name = user_input[8:].strip()
             print(f"\n{project_manager.get_project_summary(name)}\n")
+            continue
+        if user_input.lower() == "workspaces":
+            ws_list = workspace_manager.list_workspaces()
+            if not ws_list:
+                print("No workspaces yet. Create one with 'workspace create <name>'\n")
+            else:
+                print("\n=== Workspaces ===")
+                for ws in ws_list:
+                    apps = ", ".join(ws["apps"])
+                    print(f"{ws['name']:20} | {ws['app_count']} apps | {apps}")
+                print()
+            continue
+
+        if user_input.lower().startswith("launch "):
+            name = user_input[7:].strip()
+            result = workspace_manager.launch_workspace(name)
+            print(f"\n{result}\n")
+            continue
+
+        if user_input.lower().startswith("snapshot "):
+            name = user_input[9:].strip()
+            result = workspace_manager.capture_snapshot(name)
+            print(f"\nSnapshot captured: {result['windows_captured']} windows\n")
+            continue
+
+        if user_input.lower() == "sysinfo":
+            info = get_system_info()
+            print(f"\n=== System Info ===")
+            print(f"CPU: {info['cpu_percent']}%")
+            print(f"RAM: {info['ram_percent']}% ({info['ram_used_gb']}GB / {info['ram_total_gb']}GB)")
+            print(f"Disk: {info['disk_percent']}%")
+            print("\nTop processes:")
+            for p in info.get("top_processes", []):
+                print(f"  {p['name']:30} CPU: {p['cpu']}% MEM: {p['mem']}%")
+            print()
             continue
 
         # Normal chat with RAG context

@@ -6,7 +6,7 @@ using natural language.
 
 ## Current Status
 
-**Phase 2 complete** — Memory system fully built.
+**Phase 3 complete** — FastAPI backend fully built.
 
 - [x] Local LLM via Ollama (streaming, multi-turn)
 - [x] Real-time Windows activity tracking
@@ -16,8 +16,9 @@ using natural language.
 - [x] RAG pipeline — LLM answers from activity history
 - [x] Daily AI-generated summaries
 - [x] Project registry with file tracking
-- [ ] FastAPI backend (Days 17-22)
-- [ ] Action engine (Days 23-27)
+- [x] FastAPI REST API with 15+ endpoints
+- [x] Request logging, rate limiting, API key auth
+- [ ] Action engine + workspaces (Days 23-27)
 - [ ] Docker + portfolio polish (Days 28-30)
 
 ## Setup

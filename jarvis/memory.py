@@ -2,6 +2,7 @@ import sqlite3
 import os
 from datetime import datetime
 from jarvis.config import get
+import json
 
 # Database lives next to config.json in the project root
 DB_PATH = os.path.join(os.path.dirname(__file__), "..", "jarvis_memory.db")
@@ -64,6 +65,47 @@ class Memory:
             filename    TEXT NOT NULL,
             last_seen   TEXT NOT NULL,
             times_seen  INTEGER DEFAULT 1
+            )
+        """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS workspaces (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                name          TEXT NOT NULL UNIQUE,
+                description   TEXT,
+                created_at    TEXT NOT NULL,
+                last_used     TEXT,
+                use_count     INTEGER DEFAULT 0,
+                is_active     INTEGER DEFAULT 0
+            )
+        """)
+
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS workspace_apps (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                workspace_name  TEXT NOT NULL,
+                app_name        TEXT NOT NULL,
+                executable_path TEXT,
+                window_title    TEXT,
+                launch_order    INTEGER DEFAULT 0
+            )
+        """)
+
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS workspace_snapshots (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                workspace_name  TEXT NOT NULL,
+                captured_at     TEXT NOT NULL,
+                snapshot_data   TEXT NOT NULL
+            )
+        """)
+
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS pinned_memories (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                content     TEXT NOT NULL,
+                context     TEXT,
+                created_at  TEXT NOT NULL,
+                tags        TEXT
             )
         """)
 
@@ -330,3 +372,138 @@ class Memory:
         row = cursor.fetchone()
         conn.close()
         return dict(row) if row else None
+    
+    def create_workspace(self, name, description=None):
+        """Create a new workspace."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        now = datetime.now().isoformat()
+        try:
+            cursor.execute("""
+                INSERT INTO workspaces (name, description, created_at)
+                VALUES (?, ?, ?)
+            """, (name, description, now))
+            conn.commit()
+            return True
+        except sqlite3.IntegrityError:
+            return False  # already exists
+        finally:
+            conn.close()
+
+    def get_workspace(self, name):
+        """Get a workspace by name."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM workspaces WHERE name = ?", (name,))
+        row = cursor.fetchone()
+        conn.close()
+        return dict(row) if row else None
+
+    def get_all_workspaces(self):
+        """Get all workspaces."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM workspaces ORDER BY last_used DESC")
+        rows = cursor.fetchall()
+        conn.close()
+        return [dict(row) for row in rows]
+
+    def add_app_to_workspace(self, workspace_name, app_name,
+                            executable_path=None, launch_order=0):
+        """Add an application to a workspace."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO workspace_apps
+            (workspace_name, app_name, executable_path, launch_order)
+            VALUES (?, ?, ?, ?)
+        """, (workspace_name, app_name, executable_path, launch_order))
+        conn.commit()
+        conn.close()
+
+    def get_workspace_apps(self, workspace_name):
+        """Get all apps in a workspace ordered by launch order."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT * FROM workspace_apps
+            WHERE workspace_name = ?
+            ORDER BY launch_order ASC
+        """, (workspace_name,))
+        rows = cursor.fetchall()
+        conn.close()
+        return [dict(row) for row in rows]
+
+    def delete_workspace(self, name):
+        """Delete a workspace and its apps."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM workspaces WHERE name = ?", (name,))
+        cursor.execute("DELETE FROM workspace_apps WHERE workspace_name = ?", (name,))
+        conn.commit()
+        conn.close()
+
+    def update_workspace_used(self, name):
+        """Update last_used and increment use_count."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        now = datetime.now().isoformat()
+        cursor.execute("""
+            UPDATE workspaces
+            SET last_used = ?, use_count = use_count + 1
+            WHERE name = ?
+        """, (now, name))
+        conn.commit()
+        conn.close()
+
+    def save_workspace_snapshot(self, workspace_name, snapshot_data):
+        """Save a snapshot of the current environment for a workspace."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        now = datetime.now().isoformat()
+        cursor.execute("""
+            INSERT INTO workspace_snapshots
+            (workspace_name, captured_at, snapshot_data)
+            VALUES (?, ?, ?)
+        """, (workspace_name, now, json.dumps(snapshot_data)))
+        conn.commit()
+        conn.close()
+
+    def get_latest_snapshot(self, workspace_name):
+        """Get the most recent snapshot for a workspace."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT * FROM workspace_snapshots
+            WHERE workspace_name = ?
+            ORDER BY captured_at DESC
+            LIMIT 1
+        """, (workspace_name,))
+        row = cursor.fetchone()
+        conn.close()
+        if row:
+            result = dict(row)
+            result["snapshot_data"] = json.loads(result["snapshot_data"])
+            return result
+        return None
+
+    def pin_memory(self, content, context=None, tags=None):
+        """Pin a memory so it never gets deleted."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        now = datetime.now().isoformat()
+        cursor.execute("""
+            INSERT INTO pinned_memories (content, context, created_at, tags)
+            VALUES (?, ?, ?, ?)
+        """, (content, context, now, tags))
+        conn.commit()
+        conn.close()
+
+    def get_pinned_memories(self):
+        """Get all pinned memories."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM pinned_memories ORDER BY created_at DESC")
+        rows = cursor.fetchall()
+        conn.close()
+        return [dict(row) for row in rows]
