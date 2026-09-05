@@ -1,0 +1,20 @@
+services:
+  jarvis-api:
+    build: .
+    container_name: jarvis-core-api
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./jarvis_memory.db:/app/jarvis_memory.db
+      - ./embeddings:/app/embeddings
+    environment:
+      - JARVIS_API_KEY=${JARVIS_API_KEY:-jarvis-dev-key-change-in-production}
+      - JARVIS_MODEL=${JARVIS_MODEL:-llama3.2}
+      - JARVIS_MAX_CONTEXT_TOKENS=${JARVIS_MAX_CONTEXT_TOKENS:-2048}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s

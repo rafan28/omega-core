@@ -15,11 +15,13 @@ def test_client():
     temp_dir = tempfile.mkdtemp()
     temp_db = os.path.join(temp_dir, "test_memory.db")
     temp_embeddings = os.path.join(temp_dir, "embeddings")
+    temp_privacy = os.path.join(temp_dir, "test_privacy.json")
 
     with patch("api.main.ActivityTracker") as mock_tracker, \
          patch("api.main.JarvisScheduler") as mock_scheduler, \
          patch("jarvis.embedder.EMBEDDINGS_DIR", temp_embeddings), \
-         patch("jarvis.memory.DB_PATH", temp_db):
+         patch("jarvis.memory.DB_PATH", temp_db), \
+         patch("jarvis.privacy.PRIVACY_PATH", temp_privacy):
 
         mock_tracker.return_value.get_status.return_value = {
             "status": "running",
@@ -221,3 +223,146 @@ class TestContextEndpoints:
         data = r.json()
         assert "week_overview" in data
         assert "has_summaries" in data
+
+
+class TestPrivacyEndpoints:
+    """Integration tests for privacy API endpoints."""
+
+    def test_get_privacy_settings(self, test_client):
+        """GET /privacy/settings should return current settings."""
+        r = test_client.get("/privacy/settings", headers=HEADERS)
+        assert r.status_code == 200
+        data = r.json()
+        assert "excluded_apps" in data
+        assert "excluded_title_keywords" in data
+
+    def test_exclude_app(self, test_client):
+        """POST /privacy/exclude-app should add app to exclusion list."""
+        r = test_client.post(
+            "/privacy/exclude-app",
+            json={"app_name": "TestApp"},
+            headers=HEADERS,
+        )
+        assert r.status_code == 200
+        assert r.json()["success"] is True
+
+    def test_exclude_app_duplicate(self, test_client):
+        """Excluding an already-excluded app should return 409."""
+        # First exclude
+        test_client.post(
+            "/privacy/exclude-app",
+            json={"app_name": "DuplicateApp"},
+            headers=HEADERS,
+        )
+        # Second exclude — should fail
+        r = test_client.post(
+            "/privacy/exclude-app",
+            json={"app_name": "DuplicateApp"},
+            headers=HEADERS,
+        )
+        assert r.status_code == 409
+
+    def test_include_app(self, test_client):
+        """DELETE /privacy/exclude-app/{name} should remove from exclusion."""
+        # First exclude, then include
+        test_client.post(
+            "/privacy/exclude-app",
+            json={"app_name": "RemoveMe"},
+            headers=HEADERS,
+        )
+        r = test_client.delete(
+            "/privacy/exclude-app/RemoveMe",
+            headers=HEADERS,
+        )
+        assert r.status_code == 200
+        assert r.json()["success"] is True
+
+    def test_include_app_not_found(self, test_client):
+        """Including a non-excluded app should return 404."""
+        r = test_client.delete(
+            "/privacy/exclude-app/NeverExcluded",
+            headers=HEADERS,
+        )
+        assert r.status_code == 404
+
+    def test_add_keyword(self, test_client):
+        """POST /privacy/keyword should add a redaction keyword."""
+        r = test_client.post(
+            "/privacy/keyword",
+            json={"keyword": "secret"},
+            headers=HEADERS,
+        )
+        assert r.status_code == 200
+        assert r.json()["success"] is True
+
+    def test_add_keyword_duplicate(self, test_client):
+        """Adding a duplicate keyword should return 409."""
+        test_client.post(
+            "/privacy/keyword",
+            json={"keyword": "duplicate_kw"},
+            headers=HEADERS,
+        )
+        r = test_client.post(
+            "/privacy/keyword",
+            json={"keyword": "duplicate_kw"},
+            headers=HEADERS,
+        )
+        assert r.status_code == 409
+
+    def test_remove_keyword(self, test_client):
+        """DELETE /privacy/keyword/{keyword} should remove the keyword."""
+        test_client.post(
+            "/privacy/keyword",
+            json={"keyword": "removable"},
+            headers=HEADERS,
+        )
+        r = test_client.delete(
+            "/privacy/keyword/removable",
+            headers=HEADERS,
+        )
+        assert r.status_code == 200
+        assert r.json()["success"] is True
+
+    def test_remove_keyword_not_found(self, test_client):
+        """Removing a non-existent keyword should return 404."""
+        r = test_client.delete(
+            "/privacy/keyword/nonexistent",
+            headers=HEADERS,
+        )
+        assert r.status_code == 404
+
+
+class TestRetentionEndpoints:
+    """Integration tests for retention API endpoints."""
+
+    def test_retention_status(self, test_client):
+        """GET /retention/status should return config info."""
+        r = test_client.get("/retention/status", headers=HEADERS)
+        assert r.status_code == 200
+        data = r.json()
+        assert "retention_days" in data
+        assert "memory_has_embedder" in data
+
+    def test_cleanup_dry_run(self, test_client):
+        """POST /retention/cleanup with dry_run=True should not delete data."""
+        r = test_client.post(
+            "/retention/cleanup",
+            json={"dry_run": True},
+            headers=HEADERS,
+        )
+        assert r.status_code == 200
+        data = r.json()
+        assert data["dry_run"] is True
+        assert "cutoff_date" in data
+
+    def test_cleanup_real_run(self, test_client):
+        """POST /retention/cleanup with dry_run=False should run cleanup."""
+        r = test_client.post(
+            "/retention/cleanup",
+            json={"dry_run": False},
+            headers=HEADERS,
+        )
+        assert r.status_code == 200
+        data = r.json()
+        assert data["dry_run"] is False
+        assert "activity_deleted" in data

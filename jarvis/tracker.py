@@ -6,12 +6,16 @@ import time
 from datetime import datetime
 from jarvis.memory import Memory
 from jarvis.projects import ProjectManager
+from jarvis.privacy import PrivacyManager
 
 class ActivityTracker:
+    """Tracks the user's active window and logs activity to memory."""
+
     def __init__(self, poll_interval=30):
         self.poll_interval = poll_interval
         self.memory = Memory()
         self.project_manager = ProjectManager()
+        self.privacy = PrivacyManager()
         self.running = False
         self._thread = None
         self._lock = threading.Lock()
@@ -21,6 +25,7 @@ class ActivityTracker:
         self._window_start_time = None
 
     def _get_active_window(self):
+        """Get the currently focused window's app name and title."""
         try:
             hwnd = win32gui.GetForegroundWindow()
             window_title = win32gui.GetWindowText(hwnd)
@@ -32,6 +37,7 @@ class ActivityTracker:
             return None, None
 
     def _infer_project(self, app_name, window_title):
+        """Attempt to infer the project name from the window title."""
         if not window_title:
             return None
 
@@ -50,20 +56,32 @@ class ActivityTracker:
         return None
 
     def _log_current_window(self):
+        """Log the current window activity, respecting privacy settings."""
         if self._current_app and self._window_start_time:
             duration = int(time.time() - self._window_start_time)
             if duration >= self.poll_interval:
+                # Check privacy settings before logging
+                should_log, redacted_title = self.privacy.should_track(
+                    self._current_app, self._current_title
+                )
+
+                if not should_log:
+                    return  # Skip excluded apps entirely
+
+                # Use redacted title if privacy flagged it
+                title_to_log = redacted_title if redacted_title else self._current_title
+
                 with self._lock:
                     self.memory.log_activity(
                         app_name=self._current_app,
-                        window_title=self._current_title,
+                        window_title=title_to_log,
                         project=self._current_project,
                         duration_sec=duration
                     )
-                    # NEW: update project registry
+                    # Update project registry
                     self.project_manager.process_activity(
                         app_name=self._current_app,
-                        window_title=self._current_title,
+                        window_title=title_to_log,
                         project_name=self._current_project,
                         duration_sec=duration
                     )

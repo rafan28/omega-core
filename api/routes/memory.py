@@ -4,7 +4,8 @@ from datetime import datetime
 
 from api.models import (
     ActivityEntry, SearchResult, EmbedRequest,
-    SummarizeRequest, SummarizeResponse, MemoryStats
+    SummarizeRequest, SummarizeResponse, MemoryStats,
+    PinMemoryRequest,
 )
 from api.dependencies import (
     get_memory, get_pipeline, get_summarizer, get_project_manager
@@ -249,4 +250,49 @@ async def get_project(
         "project": project,
         "files": files,
         "summary": pm.get_project_summary(project_name)
+    }
+
+
+# ─── Pinned Memories ──────────────────────────────────────────────
+
+@router.get("/pinned")
+async def get_pinned_memories(mem: Memory = Depends(get_memory)):
+    """Get all pinned memories."""
+    pinned = mem.get_pinned_memories()
+    return {
+        "pinned": pinned,
+        "total": len(pinned),
+    }
+
+
+@router.post("/pin", status_code=201)
+async def pin_memory(
+    request: PinMemoryRequest,
+    mem: Memory = Depends(get_memory),
+):
+    """Pin a memory so it is never deleted by retention cleanup."""
+    mem.pin_memory(
+        content=request.content,
+        context=request.context,
+        tags=request.tags,
+    )
+    return {
+        "success": True,
+        "message": f"Memory pinned: '{request.content[:50]}...'",
+    }
+
+
+# ─── Learning Concepts ───────────────────────────────────────────
+
+@router.get("/concepts")
+async def get_concepts(
+    days: int = Query(30, ge=1, le=365, description="Days to look back"),
+    mem: Memory = Depends(get_memory),
+):
+    """Get learning concepts extracted from daily activity summaries."""
+    concepts = mem.get_concepts(days=days)
+    return {
+        "concepts": concepts,
+        "total": len(concepts),
+        "days": days,
     }

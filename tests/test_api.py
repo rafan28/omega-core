@@ -11,7 +11,9 @@ def client():
     with patch("api.main.ActivityTracker") as mock_tracker, \
          patch("api.main.EmbeddingPipeline") as mock_pipeline, \
          patch("api.main.DailySummarizer") as mock_summarizer, \
-         patch("api.main.JarvisScheduler") as mock_scheduler:
+         patch("api.main.JarvisScheduler") as mock_scheduler, \
+         patch("api.main.PrivacyManager") as mock_privacy, \
+         patch("api.middleware.get") as mock_middleware_get:
 
         mock_tracker.return_value.get_status.return_value = {
             "status": "running",
@@ -21,6 +23,7 @@ def client():
             "seconds_on_window": 60
         }
         mock_pipeline.return_value.embedder.get_index_size.return_value = 10
+        mock_middleware_get.return_value = None  # Disable API key auth
 
         from api.main import app
         with TestClient(app) as c:

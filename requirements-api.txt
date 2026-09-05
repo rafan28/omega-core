@@ -1,0 +1,21 @@
+# Jarvis Core API — Docker-safe requirements
+# Excludes Windows-only packages (pywin32, PyQt6, keyboard)
+# Used by Dockerfile for containerized API server
+
+APScheduler==3.11.3
+faiss-cpu==1.14.3
+fastapi==0.139.0
+huggingface_hub==1.21.0
+numpy==2.5.0
+ollama==0.6.2
+psutil==7.2.2
+pydantic==2.13.4
+python-dotenv==1.2.2
+requests==2.34.2
+scikit-learn==1.9.0
+scipy==1.18.0
+sentence-transformers==5.6.0
+torch==2.12.1
+transformers==5.12.1
+uvicorn==0.51.0
+starlette==1.3.1

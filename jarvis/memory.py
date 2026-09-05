@@ -109,6 +109,26 @@ class Memory:
             )
         """)
 
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS concepts (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                date        TEXT NOT NULL,
+                concept     TEXT NOT NULL,
+                context     TEXT,
+                created_at  TEXT NOT NULL
+            )
+        """)
+
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS weekly_summaries (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                week_start  TEXT NOT NULL,
+                week_end    TEXT NOT NULL,
+                summary     TEXT NOT NULL,
+                created_at  TEXT NOT NULL
+            )
+        """)
+
         conn.commit()
         conn.close()
 
@@ -504,6 +524,99 @@ class Memory:
         conn = self._get_connection()
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM pinned_memories ORDER BY created_at DESC")
+        rows = cursor.fetchall()
+        conn.close()
+        return [dict(row) for row in rows]
+
+    # ─── Retention Cleanup ─────────────────────────────────────
+
+    def get_old_activity(self, before_date):
+        """Get activity entries older than a given date."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT id, timestamp FROM activity_log
+            WHERE timestamp < ?
+            ORDER BY timestamp ASC
+        """, (before_date,))
+        rows = cursor.fetchall()
+        conn.close()
+        return [dict(row) for row in rows]
+
+    def delete_old_activity(self, before_date):
+        """Delete activity entries older than a given date. Returns count deleted."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute("""
+            DELETE FROM activity_log WHERE timestamp < ?
+        """, (before_date,))
+        deleted = cursor.rowcount
+        conn.commit()
+        conn.close()
+        return deleted
+
+    def delete_old_summaries(self, before_date):
+        """Delete session summaries older than a given date. Returns count deleted."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute("""
+            DELETE FROM sessions WHERE date < ?
+        """, (before_date,))
+        deleted = cursor.rowcount
+        conn.commit()
+        conn.close()
+        return deleted
+
+    # ─── Learning Concepts ─────────────────────────────────────
+
+    def save_concept(self, date, concept, context=None):
+        """Save a learning concept extracted from daily activity."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        now = datetime.now().isoformat()
+        cursor.execute("""
+            INSERT INTO concepts (date, concept, context, created_at)
+            VALUES (?, ?, ?, ?)
+        """, (date, concept, context, now))
+        conn.commit()
+        conn.close()
+
+    def get_concepts(self, days=30):
+        """Get learning concepts from the last N days."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT * FROM concepts
+            WHERE date >= date('now', ?)
+            ORDER BY date DESC
+        """, (f"-{days} days",))
+        rows = cursor.fetchall()
+        conn.close()
+        return [dict(row) for row in rows]
+
+    # ─── Weekly Summaries ──────────────────────────────────────
+
+    def save_weekly_summary(self, week_start, week_end, summary):
+        """Save a weekly summary."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        now = datetime.now().isoformat()
+        cursor.execute("""
+            INSERT INTO weekly_summaries (week_start, week_end, summary, created_at)
+            VALUES (?, ?, ?, ?)
+        """, (week_start, week_end, summary, now))
+        conn.commit()
+        conn.close()
+
+    def get_weekly_summaries(self, limit=10):
+        """Get recent weekly summaries."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT * FROM weekly_summaries
+            ORDER BY week_end DESC
+            LIMIT ?
+        """, (limit,))
         rows = cursor.fetchall()
         conn.close()
         return [dict(row) for row in rows]

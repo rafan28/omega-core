@@ -1,3 +1,10 @@
+"""
+Jarvis Core — FastAPI Application.
+
+Main API server that exposes Jarvis functionality via REST endpoints.
+Manages component lifecycle, middleware, and route registration.
+"""
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
@@ -8,6 +15,10 @@ from jarvis.context import ContextBuilder
 from jarvis.summarizer import DailySummarizer
 from jarvis.scheduler import JarvisScheduler
 from jarvis.projects import ProjectManager
+from jarvis.workspaces import WorkspaceManager
+from jarvis.dispatcher import ActionDispatcher
+from jarvis.retention import MemoryRetention
+from jarvis.privacy import PrivacyManager
 from jarvis.config import get
 from api.middleware import APIKeyMiddleware
 from api.logging_middleware import RequestLoggingMiddleware
@@ -27,11 +38,16 @@ context_builder = None
 summarizer = None
 scheduler = None
 project_manager = None
+workspace_manager = None
+dispatcher = None
+retention = None
+privacy_manager = None
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global tracker, memory, pipeline, context_builder
     global summarizer, scheduler, project_manager
+    global workspace_manager, dispatcher, retention, privacy_manager
 
     print("[API] Starting Jarvis Core...")
 
@@ -42,6 +58,18 @@ async def lifespan(app: FastAPI):
     summarizer = DailySummarizer(pipeline=pipeline)
     context_builder = ContextBuilder(pipeline=pipeline)
     project_manager = ProjectManager()
+    workspace_manager = WorkspaceManager()
+    privacy_manager = PrivacyManager()
+
+    # Action dispatcher
+    dispatcher = ActionDispatcher(
+        memory=memory,
+        workspace_manager=workspace_manager,
+        pipeline=pipeline,
+    )
+
+    # Memory retention
+    retention = MemoryRetention(memory=memory, embedder=pipeline.embedder)
 
     tracker = ActivityTracker(poll_interval=get("tracker_poll_interval", 30))
     tracker.start()
@@ -56,6 +84,9 @@ async def lifespan(app: FastAPI):
         pipeline,
         interval_minutes=get("embed_sync_interval_minutes", 15)
     )
+    if get("auto_cleanup", True):
+        scheduler.schedule_weekly_cleanup(retention, hour=2, day_of_week="sun")
+        scheduler.schedule_weekly_summary(summarizer, hour=3, day_of_week="sun")
     scheduler.start()
 
     print("[API] Jarvis Core online.")
@@ -72,11 +103,11 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="Jarvis Core API",
     description="Local AI operating layer for Windows",
-    version="0.1.0",
+    version="1.0.0",
     lifespan=lifespan
 )
 
-# Allow requests from any origin (needed for future UI)
+# Allow requests from any origin (needed for overlay UI)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -102,22 +133,32 @@ async def global_exception_handler(request: FastAPIRequest, exc: Exception):
             "type": type(exc).__name__
         }
     )
+
 # ─── Import routes ────────────────────────────────────────────────
 
 from api.routes import chat, memory as memory_routes, context
+from api.routes import workspaces as workspace_routes
+from api.routes import actions as action_routes
+from api.routes import privacy as privacy_routes
+from api.routes import retention as retention_routes
 
 app.include_router(chat.router, prefix="/chat", tags=["Chat"])
 app.include_router(memory_routes.router, prefix="/memory", tags=["Memory"])
 app.include_router(context.router, prefix="/context", tags=["Context"])
+app.include_router(workspace_routes.router, prefix="/workspaces", tags=["Workspaces"])
+app.include_router(action_routes.router, prefix="/actions", tags=["Actions"])
+app.include_router(privacy_routes.router, prefix="/privacy", tags=["Privacy"])
+app.include_router(retention_routes.router, prefix="/retention", tags=["Retention"])
 
 
 # ─── Root endpoint ────────────────────────────────────────────────
 
 @app.get("/")
 async def root():
+    """Root endpoint with API info."""
     return {
         "name": "Jarvis Core API",
-        "version": "0.1.0",
+        "version": "1.0.0",
         "status": "online",
         "docs": "/docs"
     }
