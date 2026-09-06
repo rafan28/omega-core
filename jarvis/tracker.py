@@ -1,5 +1,4 @@
-import win32gui
-import win32process
+import platform
 import psutil
 import threading
 import time
@@ -8,11 +7,23 @@ from jarvis.memory import Memory
 from jarvis.projects import ProjectManager
 from jarvis.privacy import PrivacyManager
 
+try:
+    import win32gui
+    import win32process
+except ImportError:
+    win32gui = None
+    win32process = None
+
 class ActivityTracker:
     """Tracks the user's active window and logs activity to memory."""
 
     def __init__(self, poll_interval=30):
         self.poll_interval = poll_interval
+        self.is_supported = (
+            platform.system() == "Windows"
+            and win32gui is not None
+            and win32process is not None
+        )
         self.memory = Memory()
         self.project_manager = ProjectManager()
         self.privacy = PrivacyManager()
@@ -26,6 +37,9 @@ class ActivityTracker:
 
     def _get_active_window(self):
         """Get the currently focused window's app name and title."""
+        if not self.is_supported:
+            return None, None
+
         try:
             hwnd = win32gui.GetForegroundWindow()
             window_title = win32gui.GetWindowText(hwnd)
@@ -102,6 +116,11 @@ class ActivityTracker:
         print("[Tracker] Stopped.")
 
     def start(self):
+        """Start tracking if native Windows window APIs are available."""
+        if not self.is_supported:
+            print("[Tracker] Native Windows tracking unavailable on this platform.")
+            return
+
         if self.running:
             return
         self.running = True
@@ -113,11 +132,16 @@ class ActivityTracker:
         self._thread.start()
 
     def stop(self):
+        """Stop tracking and flush the current window entry."""
         self.running = False
         if self._thread:
             self._thread.join(timeout=self.poll_interval + 1)
 
     def get_status(self):
+        """Return current tracker status and active window details."""
+        if not self.is_supported:
+            return {"status": "unsupported", "platform": platform.system()}
+
         if not self.running:
             return {"status": "stopped"}
         return {

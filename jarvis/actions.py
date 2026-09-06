@@ -1,10 +1,16 @@
 import subprocess
 import os
+import platform
 import psutil
-import win32gui
-import win32process
 from datetime import datetime
 from jarvis.logger import setup_logger
+
+try:
+    import win32gui
+    import win32process
+except ImportError:
+    win32gui = None
+    win32process = None
 
 action_logger = setup_logger("jarvis.actions")
 
@@ -45,6 +51,9 @@ def requires_permission(action_name, auto_approve=False):
 
 def get_open_windows():
     """Get all currently open windows with their process info."""
+    if platform.system() != "Windows" or win32gui is None or win32process is None:
+        return []
+
     windows = []
 
     def enum_callback(hwnd, extra):
