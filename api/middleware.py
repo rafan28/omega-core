@@ -10,10 +10,17 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
     """
 
     EXEMPT_PATHS = {"/", "/docs", "/health", "/openapi.json", "/redoc"}
+    EXEMPT_PREFIXES = ("/app", "/static", "/frontend")
+    EXEMPT_EXTENSIONS = (".html", ".css", ".js", ".png", ".svg", ".ico", ".woff2", ".ttf")
 
     async def dispatch(self, request: Request, call_next):
-        # Skip auth for exempt paths
-        if request.url.path in self.EXEMPT_PATHS:
+        # Skip auth for exempt paths and frontend static files
+        path = request.url.path
+        if (
+            path in self.EXEMPT_PATHS
+            or any(path.startswith(p) for p in self.EXEMPT_PREFIXES)
+            or any(path.endswith(ext) for ext in self.EXEMPT_EXTENSIONS)
+        ):
             return await call_next(request)
 
         api_key = get("api_key", None)

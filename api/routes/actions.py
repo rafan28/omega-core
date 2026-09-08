@@ -10,6 +10,7 @@ from api.models import (
     OpenAppRequest, OpenFileRequest, OpenUrlRequest, DispatchRequest,
 )
 from api.dependencies import get_dispatcher
+from jarvis.dispatcher import ActionDispatcher
 from jarvis.actions import (
     open_application, open_file, open_url, get_system_info, get_open_windows,
 )
@@ -82,18 +83,16 @@ async def api_open_windows():
 
 
 @router.post("/dispatch")
-async def api_dispatch(request: DispatchRequest):
+async def api_dispatch(
+    request: DispatchRequest,
+    dispatcher: ActionDispatcher = Depends(get_dispatcher),
+):
     """
     Natural language action dispatch.
 
     Classifies the message intent via LLM and routes to the appropriate
     action handler. Returns the action result and context.
     """
-    from api.dependencies import get_dispatcher
-
-    # Import dispatcher from main to get the shared instance
-    from api.main import dispatcher
-
     if not dispatcher:
         raise HTTPException(
             status_code=503,
@@ -102,3 +101,4 @@ async def api_dispatch(request: DispatchRequest):
 
     result = dispatcher.dispatch(request.message)
     return result
+

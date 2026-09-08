@@ -142,6 +142,9 @@ from api.routes import actions as action_routes
 from api.routes import privacy as privacy_routes
 from api.routes import retention as retention_routes
 
+from fastapi.staticfiles import StaticFiles
+import os
+
 app.include_router(chat.router, prefix="/chat", tags=["Chat"])
 app.include_router(memory_routes.router, prefix="/memory", tags=["Memory"])
 app.include_router(context.router, prefix="/context", tags=["Context"])
@@ -149,6 +152,11 @@ app.include_router(workspace_routes.router, prefix="/workspaces", tags=["Workspa
 app.include_router(action_routes.router, prefix="/actions", tags=["Actions"])
 app.include_router(privacy_routes.router, prefix="/privacy", tags=["Privacy"])
 app.include_router(retention_routes.router, prefix="/retention", tags=["Retention"])
+
+# Mount VoidShare frontend if present
+if os.path.isdir("frontend"):
+    app.mount("/app", StaticFiles(directory="frontend", html=True), name="frontend")
+
 
 
 # ─── Root endpoint ────────────────────────────────────────────────

@@ -242,6 +242,14 @@ class TestGetOpenWindows:
 
         assert windows == []
 
+    @patch("jarvis.actions.platform.system", return_value="Linux")
+    def test_get_open_windows_non_windows(self, mock_system):
+        """Should return empty list on non-Windows platforms."""
+        from jarvis.actions import get_open_windows
+        windows = get_open_windows()
+        assert windows == []
+
+
 
 class TestPermissionSystem:
     """Tests for the permission/confirmation system."""
