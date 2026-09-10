@@ -152,6 +152,10 @@ class VoidShareAPI {
     return this._request(`/memory/recent?limit=${limit}`);
   }
 
+  async getContextStatus() {
+    return this._request('/context/status');
+  }
+
   async getTodayActivity() {
     return this._request('/memory/today');
   }
@@ -165,7 +169,7 @@ class VoidShareAPI {
   }
 
   async searchMemory(query, topK = 5) {
-    return this._request(`/memory/search?query=${encodeURIComponent(query)}&top_k=${topK}`);
+    return this._request(`/memory/search?q=${encodeURIComponent(query)}&top_k=${topK}`);
   }
 
   async triggerEmbedSync(limit = 100) {
@@ -176,7 +180,7 @@ class VoidShareAPI {
   }
 
   async summarizeToday(date = null) {
-    return this._request('/memory/today/summarize', {
+    return this._request('/memory/summarize', {
       method: 'POST',
       body: JSON.stringify({ date })
     });

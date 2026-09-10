@@ -109,9 +109,10 @@ function initNavigation() {
     }
   });
 
-  // Check URL params for direct mode (e.g. ?mode=hud)
   const urlParams = new URLSearchParams(window.location.search);
-  if (urlParams.get('mode') === 'hud') {
+  const overlayMode = urlParams.get('mode') === 'hud' || urlParams.get('mode') === 'overlay';
+  if (overlayMode) {
+    document.documentElement.classList.add('overlay-shell');
     store.set('hudActive', true);
   }
 }

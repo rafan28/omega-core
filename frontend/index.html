@@ -17,6 +17,14 @@
   <link rel="stylesheet" href="css/components.css" />
   <link rel="stylesheet" href="css/chat.css" />
   <link rel="stylesheet" href="css/hud.css" />
+  <script>
+    (function () {
+      var mode = new URLSearchParams(location.search).get('mode');
+      if (mode === 'hud' || mode === 'overlay') {
+        document.documentElement.classList.add('overlay-shell');
+      }
+    })();
+  </script>
 </head>
 <body>
 
@@ -137,34 +145,47 @@
 
   </div>
 
-  <!-- ─── Global Spotlight Hotkey HUD Overlay ─── -->
+  <!-- ─── Desktop command palette overlay ─── -->
   <div class="hud-overlay-backdrop" id="hud-overlay-backdrop">
-    <div class="hud-window">
-      <div class="hud-input-row">
-        <div class="hud-brand-icon">Ω</div>
-        <input 
-          type="text" 
-          id="hud-input" 
-          class="hud-input" 
-          placeholder="Search memory, launch workspaces, or ask Omega..."
+    <div class="hud-window" id="hud-window">
+      <div class="hud-search">
+        <div class="hud-mark" aria-hidden="true">Ω</div>
+        <input
+          type="text"
+          id="hud-input"
+          class="hud-input"
+          placeholder="Ask Omega or search commands…"
           autocomplete="off"
           spellcheck="false"
+          aria-label="Omega command input"
         />
-        <span class="hud-intent-chip" id="hud-intent-chip" style="display: none;">INTENT</span>
-        <button class="hud-close-btn" id="hud-close-btn" title="Close (Esc)">✕</button>
+        <div class="hud-search-meta">
+          <span class="hud-spinner" id="hud-spinner" hidden></span>
+          <span class="hud-ask-ai-label" id="hud-mode">Ask AI</span>
+          <kbd class="hud-tab-pill">Tab</kbd>
+        </div>
       </div>
 
-      <div class="hud-body" id="hud-body"></div>
-      <div class="hud-stream-box" id="hud-stream-box" style="display: none;"></div>
+      <div class="hud-results" id="hud-body" role="listbox"></div>
+      <div class="hud-detail" id="hud-stream-box" hidden></div>
 
       <div class="hud-footer">
-        <div class="hud-shortcuts">
-          <div class="hud-shortcut-item"><kbd>↵</kbd> <span>Execute</span></div>
-          <div class="hud-shortcut-item"><kbd>Tab</kbd> <span>Autocomplete</span></div>
-          <div class="hud-shortcut-item"><kbd>Esc</kbd> <span>Dismiss</span></div>
+        <div class="hud-footer-left">
+          <span class="hud-context" id="hud-active-win">Local context</span>
         </div>
-        <div style="font-family: var(--font-mono); color: var(--text-muted);" id="hud-active-win">
-          Active: Windows Desktop Operating Layer
+        <div class="hud-footer-right">
+          <div class="hud-shortcut-item">
+            <span id="hud-footer-action-text">Open</span>
+            <kbd>↵</kbd>
+          </div>
+          <div class="hud-shortcut-item">
+            <span>Complete</span>
+            <kbd>Tab</kbd>
+          </div>
+          <div class="hud-shortcut-item">
+            <span>Close</span>
+            <kbd>Esc</kbd>
+          </div>
         </div>
       </div>
     </div>
@@ -178,4 +199,5 @@
 
 </body>
 </html>
+
 

@@ -1,371 +1,831 @@
 /**
- * ═════════════════════════════════════════════════════════════════════
- * OMEGA CORE // SPOTLIGHT COMMAND PALETTE OVERLAY
- * High-Performance Desktop Command Interface & Stream Controller
- * ═════════════════════════════════════════════════════════════════════
+ * Omega command palette — keyboard-first desktop overlay.
  */
 
 import { api } from '../api.js';
 import { store } from '../state.js';
 
+const ASK_HINTS = /^(what|who|why|how|when|where|tell|summarize|find|search|did i|was i|explain)\b/i;
+
 export function initHudOverlay(showToast) {
   const backdrop = document.getElementById('hud-overlay-backdrop');
   const input = document.getElementById('hud-input');
-  const closeBtn = document.getElementById('hud-close-btn');
-  const intentChip = document.getElementById('hud-intent-chip');
   const body = document.getElementById('hud-body');
   const streamBox = document.getElementById('hud-stream-box');
   const activeWinEl = document.getElementById('hud-active-win');
+  const modeEl = document.getElementById('hud-mode');
+  const spinnerEl = document.getElementById('hud-spinner');
+  const overlayShell = document.documentElement.classList.contains('overlay-shell');
 
   let selectedIndex = 0;
-  let currentItems = [];
+  let flatItems = [];
+  let isDetailMode = false;
   let isExecuting = false;
+  let cachedWorkspaces = [];
+  let memoryHits = [];
+  let searchTimer = null;
+  let contextApps = [];
 
-  const defaultActions = [
-    { type: 'workspace', title: 'Code Workspace', sub: 'Launch development tools & terminal', command: 'launch workspace code', icon: getSvgIcon('workspace') },
-    { type: 'workspace', title: 'Research Workspace', sub: 'Launch browser & documentation notes', command: 'launch workspace research', icon: getSvgIcon('workspace') },
-    { type: 'summary', title: 'Summarize Today', sub: 'Generate AI overview of today\'s development work', command: 'summarize today', icon: getSvgIcon('summary') },
-    { type: 'search', title: 'Search Activity Memory', sub: 'Vector semantic query over SQLite & FAISS store', command: 'search ', icon: getSvgIcon('search') },
-    { type: 'action', title: 'System Diagnostics', sub: 'Query CPU, RAM usage, and active processes', command: 'check system resources', icon: getSvgIcon('system') }
+  const staticCommands = [
+    {
+      section: 'Applications',
+      type: 'app',
+      title: 'Visual Studio Code',
+      sub: 'Application',
+      command: 'open code',
+      icon: 'app',
+      actionText: 'Open'
+    },
+    {
+      section: 'Applications',
+      type: 'app',
+      title: 'Terminal',
+      sub: 'Windows Terminal',
+      command: 'open wt',
+      icon: 'app',
+      actionText: 'Open'
+    },
+    {
+      section: 'Actions',
+      type: 'system',
+      title: 'System Diagnostics',
+      sub: 'CPU, RAM, and disk',
+      command: 'check system resources',
+      icon: 'system',
+      actionText: 'Check'
+    },
+    {
+      section: 'Memory',
+      type: 'memory',
+      title: 'Summarize Today',
+      sub: 'Activity synthesis',
+      command: 'summarize today',
+      icon: 'memory',
+      actionText: 'Summarize'
+    },
+    {
+      section: 'Memory',
+      type: 'memory',
+      title: 'Search Memory',
+      sub: 'Semantic search across local activity',
+      command: 'search memory',
+      icon: 'memory',
+      actionText: 'Search'
+    }
   ];
 
   function openHUD() {
     backdrop.classList.add('active');
     input.value = '';
+    isDetailMode = false;
     isExecuting = false;
-    if (streamBox) {
-      streamBox.style.display = 'none';
-      streamBox.innerHTML = '';
-    }
-    if (intentChip) {
-      intentChip.style.display = 'none';
-    }
-    renderDefaultSuggestions();
-    setTimeout(() => input.focus(), 40);
-
-    fetchLiveTelemetry();
+    memoryHits = [];
+    showList();
+    loadLiveWorkspaces();
+    renderFilteredItems('');
+    setProcessing(false);
+    setTimeout(() => input.focus(), 20);
+    fetchLiveContext();
+    publishShell('show');
   }
 
   function closeHUD() {
+    if (overlayShell) {
+      publishShell('hide');
+      return;
+    }
     backdrop.classList.remove('active');
     store.set('hudActive', false);
   }
 
-  // Subscribe to reactive store
+  function publishShell(kind) {
+    if (!overlayShell) return;
+    const h = document.getElementById('hud-window')?.offsetHeight || 480;
+    document.title = `omega:${kind}:${h}`;
+  }
+
+  window.omegaOpen = () => {
+    store.set('hudActive', true);
+    openHUD();
+  };
+
   store.subscribe('hudActive', (active) => {
     if (active) openHUD();
-    else closeHUD();
+    else if (!overlayShell) {
+      backdrop.classList.remove('active');
+    }
   });
 
-  if (closeBtn) closeBtn.addEventListener('click', closeHUD);
+  if (overlayShell) {
+    backdrop.classList.add('active');
+  }
+
   if (backdrop) {
     backdrop.addEventListener('click', (e) => {
-      if (e.target === backdrop) closeHUD();
+      if (e.target === backdrop && !overlayShell) closeHUD();
     });
   }
 
-  async function fetchLiveTelemetry() {
+  function showList() {
+    isDetailMode = false;
+    body.hidden = false;
+    streamBox.hidden = true;
+    streamBox.innerHTML = '';
+  }
+
+  function showDetail() {
+    isDetailMode = true;
+    body.hidden = true;
+    streamBox.hidden = false;
+  }
+
+  function setProcessing(on) {
+    if (spinnerEl) spinnerEl.hidden = !on;
+  }
+
+  function setMode(label) {
+    if (modeEl) modeEl.textContent = label;
+  }
+
+  function detectMode(query) {
+    const q = query.trim();
+    if (isExecuting) return 'Thinking';
+    if (!q) return 'Command';
+    if (ASK_HINTS.test(q) || q.endsWith('?')) return 'Ask';
+    if (/^(open|launch|close|start|resume)\b/i.test(q)) return 'Action';
+    if (/^search\b/i.test(q)) return 'Memory';
+    return 'Search';
+  }
+
+  async function fetchLiveContext() {
     try {
-      const win = store.get('activeWindow');
-      if (activeWinEl) {
-        if (win && win.app_name) {
-          activeWinEl.textContent = `Active: ${win.app_name} — ${win.window_title ? win.window_title.slice(0, 35) : 'Tracking'}`;
-        } else {
-          activeWinEl.textContent = 'Active: Windows Desktop Operating Layer';
-        }
+      const status = await api.getContextStatus();
+      const tracker = status?.tracker || {};
+      const win = store.get('activeWindow') || {};
+      const app = tracker.current_app || win.app_name;
+      const names = [];
+      if (app && app !== 'Idle') names.push(formatAppName(app));
+
+      try {
+        const windows = await api.getOpenWindows();
+        const apps = (windows?.windows || [])
+          .map((w) => formatAppName(w.app))
+          .filter(Boolean);
+        contextApps = unique(apps).slice(0, 6);
+        contextApps.forEach((a) => {
+          if (!names.includes(a) && names.length < 3) names.push(a);
+        });
+      } catch {
+        /* optional */
       }
+
+      const stats = store.get('stats') || {};
+      const memCount = stats.total_entries || 0;
+      const bits = [];
+      if (names.length) bits.push(names.join(' · '));
+      else bits.push('Local context');
+      if (memCount) bits.push(`${memCount} memories`);
+      if (activeWinEl) activeWinEl.textContent = bits.join('  ·  ');
     } catch {
-      if (activeWinEl) activeWinEl.textContent = 'Active: Local Intelligence Engine';
+      if (activeWinEl) activeWinEl.textContent = 'Local context';
     }
   }
 
-  // Render Default Suggestions
-  function renderDefaultSuggestions() {
-    currentItems = defaultActions;
-    selectedIndex = 0;
-    body.style.display = 'block';
-    body.innerHTML = `
-      <div class="hud-section-header">Quick Commands & Workspaces</div>
-      ${defaultActions.map((item, idx) => `
-        <div class="hud-item ${idx === 0 ? 'selected' : ''}" data-index="${idx}">
-          <div class="hud-item-left">
-            <div class="hud-item-icon">${item.icon}</div>
-            <div style="min-width: 0;">
-              <div class="hud-item-title">${escapeHtml(item.title)}</div>
-              <div class="hud-item-sub">${escapeHtml(item.sub)}</div>
-            </div>
-          </div>
-          <div class="hud-item-right">
-            <kbd>↵ Exec</kbd>
-          </div>
-        </div>
-      `).join('')}
-    `;
-
-    attachItemClickListeners();
+  async function loadLiveWorkspaces() {
+    try {
+      const res = await api.getWorkspaces();
+      const list = res?.workspaces || [];
+      cachedWorkspaces = list.map((w) => ({
+        section: 'Workspaces',
+        type: 'workspace',
+        title: `${capitalize(w.name)} Workspace`,
+        sub: (w.apps && w.apps.length) ? w.apps.join(' · ') : (w.description || 'Workspace'),
+        command: `launch workspace ${w.name}`,
+        icon: 'workspace',
+        actionText: 'Launch',
+        apps: w.apps || [],
+        name: w.name
+      }));
+      if (!input.value.trim() && !isDetailMode) renderFilteredItems('');
+    } catch {
+      cachedWorkspaces = [];
+    }
   }
 
-  function attachItemClickListeners() {
-    body.querySelectorAll('.hud-item').forEach(el => {
+  function catalog() {
+    return [...cachedWorkspaces, ...staticCommands];
+  }
+
+  function renderFilteredItems(query) {
+    const q = query.toLowerCase().trim();
+    let allItems = catalog();
+    const seen = new Set();
+    allItems = allItems.filter((it) => {
+      if (seen.has(it.command)) return false;
+      seen.add(it.command);
+      return true;
+    });
+
+    if (q) {
+      const matched = allItems.filter((it) =>
+        it.title.toLowerCase().includes(q) ||
+        it.sub.toLowerCase().includes(q) ||
+        it.command.toLowerCase().includes(q)
+      );
+
+      const ask = {
+        section: 'Omega',
+        type: 'ai',
+        title: query.trim(),
+        sub: 'Ask with local context and memory',
+        command: query.trim(),
+        icon: 'ai',
+        actionText: 'Ask'
+      };
+
+      const hits = memoryHits.map((hit) => ({
+        section: 'Memory',
+        type: 'memory-hit',
+        title: truncate(hit.text, 72),
+        sub: `Memory  ·  ${Math.round((hit.score || 0) * 100)}% match`,
+        command: hit.text,
+        icon: 'memory',
+        actionText: 'Open',
+        payload: hit
+      }));
+
+      const preferAsk = ASK_HINTS.test(query.trim()) || query.trim().endsWith('?') || query.trim().split(/\s+/).length >= 3;
+      flatItems = preferAsk ? [ask, ...matched, ...hits] : [...matched, ask, ...hits];
+    } else {
+      flatItems = allItems;
+    }
+
+    selectedIndex = 0;
+    setMode(detectMode(query));
+    paintList();
+    publishShell('h');
+  }
+
+  function paintList() {
+    if (!flatItems.length) {
+      body.innerHTML = `
+        <div class="hud-empty">
+          No matching commands
+          <div class="hud-empty-hint">Ask a question or type an app name</div>
+        </div>`;
+      updateFooterAction();
+      return;
+    }
+
+    const grouped = [];
+    let current = null;
+    flatItems.forEach((item, idx) => {
+      const sec = item.section || 'Commands';
+      if (!current || current.name !== sec) {
+        current = { name: sec, items: [] };
+        grouped.push(current);
+      }
+      current.items.push({ item, idx });
+    });
+
+    body.innerHTML = grouped.map((group) => `
+      <div class="hud-section">${escapeHtml(group.name)}</div>
+      ${group.items.map(({ item, idx }) => rowHtml(item, idx === selectedIndex, idx)).join('')}
+    `).join('');
+
+    attachRowListeners();
+    updateFooterAction();
+  }
+
+  function rowHtml(item, selected, idx) {
+    return `
+      <div class="hud-row ${selected ? 'selected' : ''}" data-index="${idx}" role="option" aria-selected="${selected}">
+        <div class="hud-row-icon hud-icon-${item.icon || 'action'}">${getSvgIcon(item.icon)}</div>
+        <div class="hud-row-text">
+          <div class="hud-row-title">${escapeHtml(item.title)}</div>
+          <div class="hud-row-sub">${escapeHtml(item.sub)}</div>
+        </div>
+        <div class="hud-row-accessory">
+          <span>${escapeHtml(item.actionText)}</span>
+          <kbd>↵</kbd>
+        </div>
+      </div>`;
+  }
+
+  function attachRowListeners() {
+    body.querySelectorAll('.hud-row').forEach((el) => {
       el.addEventListener('click', () => {
         const idx = parseInt(el.getAttribute('data-index'), 10);
-        executeItem(currentItems[idx]);
+        executeItem(flatItems[idx]);
+      });
+      el.addEventListener('mouseenter', () => {
+        selectedIndex = parseInt(el.getAttribute('data-index'), 10);
+        updateSelectionHighlight();
       });
     });
   }
 
-  // Smart Intent Detection as user types
+  function updateSelectionHighlight() {
+    body.querySelectorAll('.hud-row').forEach((it) => {
+      const idx = parseInt(it.getAttribute('data-index'), 10);
+      const on = idx === selectedIndex;
+      it.classList.toggle('selected', on);
+      it.setAttribute('aria-selected', on ? 'true' : 'false');
+      if (on) it.scrollIntoView({ block: 'nearest' });
+    });
+    updateFooterAction();
+  }
+
+  function updateFooterAction() {
+    const el = document.getElementById('hud-footer-action-text');
+    if (!el) return;
+    el.textContent = flatItems[selectedIndex]?.actionText || 'Open';
+  }
+
   input.addEventListener('input', () => {
+    if (isDetailMode) showList();
+    renderFilteredItems(input.value);
+    clearTimeout(searchTimer);
     const q = input.value.trim();
-    if (!q) {
-      intentChip.style.display = 'none';
-      renderDefaultSuggestions();
-      return;
-    }
-
-    intentChip.style.display = 'inline-flex';
-
-    if (q.toLowerCase().startsWith('launch') || q.toLowerCase().startsWith('workspace')) {
-      intentChip.className = 'hud-intent-chip intent-workspace';
-      intentChip.textContent = 'WORKSPACE';
-    } else if (q.toLowerCase().startsWith('open') || q.toLowerCase().startsWith('run') || q.toLowerCase().startsWith('check') || q.toLowerCase().startsWith('kill')) {
-      intentChip.className = 'hud-intent-chip intent-action';
-      intentChip.textContent = 'ACTION';
-    } else if (q.toLowerCase().startsWith('search') || q.toLowerCase().startsWith('find')) {
-      intentChip.className = 'hud-intent-chip intent-memory';
-      intentChip.textContent = 'MEMORY';
-    } else {
-      intentChip.className = 'hud-intent-chip';
-      intentChip.textContent = 'ASSISTANT';
+    memoryHits = [];
+    if (q.length >= 3) {
+      searchTimer = setTimeout(() => fetchMemoryResults(q), 280);
     }
   });
 
-  // Keyboard navigation
+  async function fetchMemoryResults(q) {
+    try {
+      const res = await api.searchMemory(q, 4);
+      if (input.value.trim() !== q) return;
+      memoryHits = res?.results || [];
+      renderFilteredItems(input.value);
+    } catch {
+      memoryHits = [];
+    }
+  }
+
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      if (input.value) {
+      e.preventDefault();
+      if (isDetailMode || input.value) {
+        isDetailMode = false;
         input.value = '';
-        renderDefaultSuggestions();
+        memoryHits = [];
+        showList();
+        setProcessing(false);
+        renderFilteredItems('');
       } else {
         closeHUD();
       }
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
-      const items = body.querySelectorAll('.hud-item');
-      if (items.length > 0) {
-        selectedIndex = (selectedIndex + 1) % items.length;
-        updateSelection(items);
+      if (!isDetailMode && flatItems.length) {
+        selectedIndex = (selectedIndex + 1) % flatItems.length;
+        updateSelectionHighlight();
       }
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      const items = body.querySelectorAll('.hud-item');
-      if (items.length > 0) {
-        selectedIndex = (selectedIndex - 1 + items.length) % items.length;
-        updateSelection(items);
+      if (!isDetailMode && flatItems.length) {
+        selectedIndex = (selectedIndex - 1 + flatItems.length) % flatItems.length;
+        updateSelectionHighlight();
       }
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      const query = input.value.trim();
-      if (query) {
-        dispatchHUDQuery(query);
-      } else if (currentItems[selectedIndex]) {
-        executeItem(currentItems[selectedIndex]);
+      if (isExecuting) return;
+      if (!isDetailMode && flatItems[selectedIndex]) {
+        executeItem(flatItems[selectedIndex]);
+      } else if (input.value.trim()) {
+        executeItem({ type: 'ai', command: input.value.trim(), actionText: 'Ask', title: input.value.trim() });
       }
     } else if (e.key === 'Tab') {
       e.preventDefault();
-      if (currentItems[selectedIndex]) {
-        input.value = currentItems[selectedIndex].command;
-        input.dispatchEvent(new Event('input'));
+      if (!isDetailMode && flatItems[selectedIndex]) {
+        input.value = flatItems[selectedIndex].command;
+        renderFilteredItems(input.value);
       }
     }
   });
 
-  function updateSelection(items) {
-    items.forEach((it, idx) => {
-      if (idx === selectedIndex) {
-        it.classList.add('selected');
-        it.scrollIntoView({ block: 'nearest' });
-      } else {
-        it.classList.remove('selected');
-      }
+  function executeItem(item) {
+    if (!item || isExecuting) return;
+    const cmd = (item.command || '').trim();
+    const type = item.type;
+
+    if (type === 'workspace' || cmd.toLowerCase().startsWith('launch workspace')) {
+      const name = item.name || cmd.replace(/^launch workspace\s*/i, '').trim();
+      executeWorkspaceLaunch(name, item.apps);
+      return;
+    }
+    if (type === 'app' || /^open\s+/i.test(cmd)) {
+      const app = cmd.replace(/^open\s+/i, '').trim();
+      executeOpenApp(app, item.title || app);
+      return;
+    }
+    if (cmd.toLowerCase() === 'check system resources' || cmd.toLowerCase() === 'system info') {
+      executeSystemInfo();
+      return;
+    }
+    if (cmd.toLowerCase() === 'summarize today') {
+      executeSummarize();
+      return;
+    }
+    if (type === 'memory-hit') {
+      showMemoryHit(item);
+      return;
+    }
+    if (cmd.toLowerCase() === 'search memory') {
+      input.value = '';
+      input.placeholder = 'Search memory…';
+      setMode('Memory');
+      renderFilteredItems('');
+      return;
+    }
+
+    executeNatural(cmd);
+  }
+
+  function renderDetail({ status, statusClass, query, bodyHtml, actions }) {
+    showDetail();
+    const chips = (actions || []).map((a) =>
+      `<button type="button" class="hud-chip" data-run="${escapeHtml(a.run)}">${escapeHtml(a.label)}</button>`
+    ).join('');
+    streamBox.innerHTML = `
+      <div class="hud-detail-status">
+        <span class="hud-status-dot ${statusClass || ''}"></span>
+        ${escapeHtml(status)}
+      </div>
+      ${query ? `<div class="hud-detail-query">${escapeHtml(query)}</div>` : ''}
+      <div class="hud-markdown-content">${bodyHtml}</div>
+      ${chips ? `<div class="hud-detail-actions">${chips}</div>` : ''}
+    `;
+    streamBox.querySelectorAll('.hud-chip').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const run = btn.getAttribute('data-run');
+        if (run === 'activity') executeTodayActivity();
+        else if (run === 'memory') {
+          showList();
+          input.value = 'search ';
+          input.focus();
+          renderFilteredItems(input.value);
+        } else if (run) executeNatural(run);
+      });
+    });
+    publishShell('h');
+  }
+
+  async function executeWorkspaceLaunch(name, knownApps) {
+    isExecuting = true;
+    setProcessing(true);
+    setMode('Action');
+    const pending = (knownApps && knownApps.length) ? knownApps : ['Applications'];
+    renderDetail({
+      status: 'Launching workspace',
+      statusClass: 'thinking',
+      query: name,
+      bodyHtml: `<div class="hud-progress">${pending.map((a) =>
+        `<div class="hud-progress-row"><span class="hud-progress-mark">·</span>${escapeHtml(a)}</div>`
+      ).join('')}</div>`
+    });
+
+    try {
+      const res = await api.launchWorkspace(name);
+      const results = res.results || [];
+      const rows = results.length
+        ? results.map((r) => {
+          const ok = r.success !== false;
+          return `<div class="hud-progress-row ${ok ? 'done' : 'fail'}"><span class="hud-progress-mark">${ok ? '✓' : '✕'}</span>${escapeHtml(r.app || r.name || 'App')}</div>`;
+        }).join('')
+        : `<div class="hud-progress-row done"><span class="hud-progress-mark">✓</span>${res.apps_launched || 0} app(s) launched</div>`;
+      renderDetail({
+        status: 'Launched',
+        statusClass: 'ok',
+        query: res.workspace || name,
+        bodyHtml: `<div class="hud-progress">${rows}</div>`
+      });
+      if (showToast) showToast(`Workspace launched: ${name}`, 'success');
+    } catch (err) {
+      renderDetail({
+        status: 'Failed',
+        statusClass: 'err',
+        query: name,
+        bodyHtml: `<p>${escapeHtml(err.message || 'Could not launch workspace.')}</p>`
+      });
+    } finally {
+      isExecuting = false;
+      setProcessing(false);
+    }
+  }
+
+  async function executeOpenApp(app, label) {
+    isExecuting = true;
+    setProcessing(true);
+    setMode('Action');
+    renderDetail({
+      status: 'Opening',
+      statusClass: 'thinking',
+      query: label,
+      bodyHtml: `<p>Launching ${escapeHtml(label)}…</p>`
+    });
+    try {
+      await api.openApp(app);
+      renderDetail({
+        status: 'Opened',
+        statusClass: 'ok',
+        query: label,
+        bodyHtml: `<p>${escapeHtml(label)} is launching.</p>`
+      });
+    } catch (err) {
+      renderDetail({
+        status: 'Failed',
+        statusClass: 'err',
+        query: label,
+        bodyHtml: `<p>${escapeHtml(err.message || 'Could not open application.')}</p>`
+      });
+    } finally {
+      isExecuting = false;
+      setProcessing(false);
+    }
+  }
+
+  async function executeSystemInfo() {
+    isExecuting = true;
+    setProcessing(true);
+    setMode('Action');
+    try {
+      const info = await api.getSystemInfo();
+      renderDetail({
+        status: 'Live',
+        statusClass: 'ok',
+        query: 'System',
+        bodyHtml: `
+          <div class="hud-metrics">
+            <div class="hud-metric"><div class="hud-metric-label">CPU</div><div class="hud-metric-value">${info.cpu_percent}%</div></div>
+            <div class="hud-metric"><div class="hud-metric-label">Memory</div><div class="hud-metric-value">${info.ram_used_gb} / ${info.ram_total_gb} GB</div></div>
+            <div class="hud-metric"><div class="hud-metric-label">Disk</div><div class="hud-metric-value">${info.disk_percent}%</div></div>
+          </div>`
+      });
+    } catch {
+      executeAiStream('check system resources');
+    } finally {
+      isExecuting = false;
+      setProcessing(false);
+    }
+  }
+
+  async function executeSummarize() {
+    isExecuting = true;
+    setProcessing(true);
+    setMode('Ask');
+    renderDetail({
+      status: 'Summarizing',
+      statusClass: 'thinking',
+      query: 'Today',
+      bodyHtml: '<p>Reading local activity…</p>'
+    });
+    try {
+      const res = await api.summarizeToday();
+      renderDetail({
+        status: 'Complete',
+        statusClass: 'ok',
+        query: res.date || 'Today',
+        bodyHtml: formatMarkdown(res.summary || 'No activity to summarize.'),
+        actions: [
+          { label: 'View Activity', run: 'activity' },
+          { label: 'Search Memory', run: 'memory' }
+        ]
+      });
+    } catch {
+      isExecuting = false;
+      setProcessing(false);
+      executeAiStream('summarize today');
+      return;
+    }
+    isExecuting = false;
+    setProcessing(false);
+  }
+
+  function showMemoryHit(item) {
+    const hit = item.payload || {};
+    renderDetail({
+      status: 'Memory',
+      statusClass: 'ok',
+      query: 'Local',
+      bodyHtml: formatMarkdown(hit.text || item.command),
+      actions: [
+        { label: 'Ask Omega', run: item.command }
+      ]
     });
   }
 
-  function executeItem(item) {
-    if (!item) return;
-    input.value = item.command;
-    dispatchHUDQuery(item.command);
+  async function executeTodayActivity() {
+    isExecuting = true;
+    setProcessing(true);
+    try {
+      const today = await api.getTodayActivity();
+      const entries = today?.entries || [];
+      if (!entries.length) {
+        renderDetail({
+          status: 'Activity',
+          statusClass: 'ok',
+          query: today?.date || 'Today',
+          bodyHtml: '<p>No activity logged yet today.</p>'
+        });
+        return;
+      }
+      const rows = entries.slice(0, 12).map((e) =>
+        `<div class="hud-progress-row"><span class="hud-progress-mark">·</span>${escapeHtml(e.app_name || 'App')} — ${escapeHtml(e.window_title || '')}</div>`
+      ).join('');
+      renderDetail({
+        status: 'Activity',
+        statusClass: 'ok',
+        query: today.date || 'Today',
+        bodyHtml: `<div class="hud-progress">${rows}</div>`
+      });
+    } catch (err) {
+      renderDetail({
+        status: 'Error',
+        statusClass: 'err',
+        bodyHtml: `<p>${escapeHtml(err.message)}</p>`
+      });
+    } finally {
+      isExecuting = false;
+      setProcessing(false);
+    }
   }
 
-  // Execute or Stream in HUD
-  async function dispatchHUDQuery(query) {
-    if (isExecuting) return;
+  async function executeNatural(query) {
+    const looksLikeAction = /^(open|launch|close|start|resume|restore)\b/i.test(query);
+    if (looksLikeAction) {
+      isExecuting = true;
+      setProcessing(true);
+      setMode('Action');
+      renderDetail({
+        status: 'Working',
+        statusClass: 'thinking',
+        query,
+        bodyHtml: '<p>Routing action…</p>'
+      });
+      try {
+        const res = await api.dispatchAction(query);
+        if (res && res.action_taken) {
+          renderDetail({
+            status: 'Done',
+            statusClass: 'ok',
+            query,
+            bodyHtml: formatMarkdown(res.message || 'Action completed.')
+          });
+          isExecuting = false;
+          setProcessing(false);
+          return;
+        }
+      } catch {
+        /* fall through to chat */
+      }
+      isExecuting = false;
+      setProcessing(false);
+    }
+    executeAiStream(query);
+  }
+
+  async function executeAiStream(query) {
     isExecuting = true;
-    body.style.display = 'none';
-    streamBox.style.display = 'block';
+    setProcessing(true);
+    setMode('Ask');
+    renderDetail({
+      status: 'Thinking',
+      statusClass: 'thinking',
+      query,
+      bodyHtml: '<p></p>'
+    });
 
-    // State: Thinking / Loading Shimmer
-    streamBox.innerHTML = `
-      <div class="hud-loading-state">
-        <div class="hud-shimmer-bar"></div>
-        <div class="hud-loading-label">Omega is processing query with local context...</div>
-      </div>
-    `;
-
-    // Fast-path: Check for direct system info or workspace
-    if (query.toLowerCase().startsWith('launch workspace')) {
-      const wsName = query.replace(/^launch workspace\s*/i, '').trim();
-      try {
-        const res = await api.launchWorkspace(wsName);
-        streamBox.innerHTML = `
-          <div class="hud-response-view">
-            <div class="hud-query-pill">Command: <strong>${escapeHtml(query)}</strong></div>
-            <div class="hud-workspace-card">
-              <div class="hud-ws-title-row">
-                <span class="hud-ws-name">Workspace Launched: ${escapeHtml(res.workspace || wsName)}</span>
-                <span style="font-size: 11px; color: var(--status-online); font-family: var(--font-mono);">✓ Active</span>
-              </div>
-              <p style="font-size: 12.5px; color: var(--text-secondary);">Successfully launched ${res.apps_launched || 0} application(s).</p>
-            </div>
-          </div>
-        `;
-        if (showToast) showToast(`Launched workspace: ${wsName}`, 'success');
-        isExecuting = false;
-        return;
-      } catch (e) {
-        // Fallback to normal dispatch
-      }
-    }
-
-    if (query.toLowerCase() === 'check system resources' || query.toLowerCase() === 'system info') {
-      try {
-        const info = await api.getSystemInfo();
-        streamBox.innerHTML = `
-          <div class="hud-response-view">
-            <div class="hud-query-pill">Command: <strong>${escapeHtml(query)}</strong></div>
-            <div class="hud-action-card hud-action-success">
-              <div>
-                <div style="font-weight: 600; color: var(--text-heading); font-size: 13.5px;">System Resource Telemetry</div>
-                <div style="font-size: 12px; color: var(--text-secondary); margin-top: 4px; font-family: var(--font-mono);">
-                  CPU: ${info.cpu_percent}%  •  RAM: ${info.ram_used_gb} / ${info.ram_total_gb} GB (${info.ram_percent}%)  •  Disk: ${info.disk_percent}%
-                </div>
-              </div>
-            </div>
-          </div>
-        `;
-        isExecuting = false;
-        return;
-      } catch (e) {
-        // Fallback to chat stream
-      }
-    }
-
-    // Default: Conversational RAG Stream with Markdown Rendering
     let fullText = '';
     await api.streamChat(
       query,
       true,
       (token) => {
         fullText += token;
-        renderStreamResponse(query, fullText, true);
+        renderStreamView(query, fullText, true);
         streamBox.scrollTop = streamBox.scrollHeight;
       },
       () => {
-        renderStreamResponse(query, fullText, false);
-        attachCodeCopyListeners();
+        renderStreamView(query, fullText, false);
+        attachCodeCopy();
         isExecuting = false;
+        setProcessing(false);
+        setMode('Ask');
       },
       (err) => {
-        streamBox.innerHTML = `
-          <div class="hud-response-view">
-            <div class="hud-query-pill">Query: <strong>${escapeHtml(query)}</strong></div>
-            <div class="hud-action-card hud-action-error">
-              <span style="color: var(--status-error); font-size: 12.5px;">Error: ${escapeHtml(err)}</span>
-            </div>
-          </div>
-        `;
+        renderDetail({
+          status: 'Error',
+          statusClass: 'err',
+          query,
+          bodyHtml: `<p>${escapeHtml(err)}</p>`
+        });
         isExecuting = false;
+        setProcessing(false);
       }
     );
   }
 
-  function renderStreamResponse(query, text, isStreaming) {
-    const renderedHtml = formatMarkdown(text);
-    streamBox.innerHTML = `
-      <div class="hud-response-view">
-        <div class="hud-query-pill">
-          <span>Query:</span>
-          <strong>${escapeHtml(query)}</strong>
-        </div>
-        <div class="hud-markdown-content">
-          ${renderedHtml}
-          ${isStreaming ? '<span class="hud-cursor"></span>' : ''}
-        </div>
-      </div>
-    `;
+  function renderStreamView(query, text, isStreaming) {
+    renderDetail({
+      status: isStreaming ? 'Generating' : 'Complete',
+      statusClass: isStreaming ? 'thinking' : 'ok',
+      query,
+      bodyHtml: formatMarkdown(text) || '<p></p>',
+      actions: isStreaming ? [] : [
+        { label: 'View Activity', run: 'activity' },
+        { label: 'Search Memory', run: 'memory' }
+      ]
+    });
   }
 
-  function attachCodeCopyListeners() {
-    streamBox.querySelectorAll('.hud-code-copy').forEach(btn => {
+  function attachCodeCopy() {
+    streamBox.querySelectorAll('.hud-code-copy').forEach((btn) => {
       btn.addEventListener('click', () => {
         const code = btn.getAttribute('data-code');
         if (code) {
           navigator.clipboard.writeText(decodeURIComponent(code)).then(() => {
-            btn.textContent = 'Copied!';
-            setTimeout(() => { btn.textContent = 'Copy'; }, 1800);
+            btn.textContent = 'Copied';
+            setTimeout(() => { btn.textContent = 'Copy'; }, 1400);
           });
         }
       });
     });
+  }
+
+  if (overlayShell) {
+    openHUD();
   }
 }
 
 function formatMarkdown(text) {
   if (!text) return '';
   let str = escapeHtml(text);
-
-  // Fenced Code Blocks
   str = str.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (match, lang, code) => {
     const rawCode = encodeURIComponent(code.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>'));
     return `
       <div class="hud-code-block">
         <div class="hud-code-header">
-          <span>${lang || 'text'}</span>
+          <span>${lang || 'code'}</span>
           <button class="hud-code-copy" data-code="${rawCode}">Copy</button>
         </div>
         <pre class="hud-code-content"><code>${code.trim()}</code></pre>
-      </div>
-    `;
+      </div>`;
   });
-
-  // Inline Code
   str = str.replace(/`([^`]+)`/g, '<code>$1</code>');
-
-  // Bold
   str = str.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-
-  // Line breaks to paragraphs
-  const paragraphs = str.split('\n\n').map(p => `<p>${p.replace(/\n/g, '<br/>')}</p>`).join('');
-  return paragraphs || str;
+  str = str.replace(/^\s*[-•]\s+(.+)$/gm, '<li>$1</li>');
+  str = str.replace(/(<li>[\s\S]*<\/li>)/, '<ul>$1</ul>');
+  return str.split('\n\n').map((p) => {
+    if (p.includes('<ul>') || p.includes('<div class="hud-code-block">')) return p;
+    return `<p>${p.replace(/\n/g, '<br/>')}</p>`;
+  }).join('');
 }
 
 function getSvgIcon(name) {
-  switch (name) {
-    case 'workspace':
-      return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>`;
-    case 'summary':
-      return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>`;
-    case 'search':
-      return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`;
-    case 'system':
-      return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>`;
-    default:
-      return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`;
-  }
+  const icons = {
+    workspace: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg>',
+    memory: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.3-4.3"/></svg>',
+    system: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9 9h6v6H9z"/></svg>',
+    app: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="5" y="5" width="14" height="14" rx="3"/></svg>',
+    ai: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v3M12 18v3M4.2 6.2l2.1 2.1M17.7 15.7l2.1 2.1M3 12h3M18 12h3M4.2 17.8l2.1-2.1M17.7 8.3l2.1-2.1"/></svg>',
+    action: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>',
+    file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>'
+  };
+  return icons[name] || icons.action;
 }
 
 function escapeHtml(str) {
   if (!str) return '';
-  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+function capitalize(str) {
+  if (!str) return '';
+  return str.charAt(0).toUpperCase() + str.slice(1);
+}
+
+function formatAppName(name) {
+  if (!name) return '';
+  return String(name).replace(/\.exe$/i, '').replace(/[-_]/g, ' ');
+}
+
+function unique(arr) {
+  const seen = new Set();
+  const out = [];
+  arr.forEach((x) => {
+    const k = x.toLowerCase();
+    if (!seen.has(k)) {
+      seen.add(k);
+      out.push(x);
+    }
+  });
+  return out;
+}
+
+function truncate(str, n) {
+  if (!str) return '';
+  const s = String(str).replace(/\s+/g, ' ').trim();
+  return s.length > n ? `${s.slice(0, n - 1)}…` : s;
+}

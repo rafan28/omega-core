@@ -58,8 +58,9 @@ export function initTopBar() {
       if (health) {
         // Fetch recent memory to detect current foreground window
         const recent = await api.getRecentActivity(1);
-        if (recent && recent.length > 0) {
-          const latest = recent[0];
+        const entries = Array.isArray(recent) ? recent : (recent?.entries || []);
+        if (entries.length > 0) {
+          const latest = entries[0];
           store.set('activeWindow', {
             app_name: latest.app_name,
             window_title: latest.window_title,
@@ -68,10 +69,15 @@ export function initTopBar() {
           });
         }
 
-        // Fetch memory stats
         const stats = await api.getMemoryStats();
         if (stats) {
-          store.set('stats', stats);
+          store.set('stats', {
+            total_entries: stats.total_activity_entries ?? stats.total_entries ?? 0,
+            total_seconds: stats.today?.total_seconds ?? stats.total_seconds,
+            unique_apps: stats.today?.unique_apps ?? stats.unique_apps,
+            unique_projects: stats.total_projects ?? stats.unique_projects,
+            ...stats
+          });
         }
       }
     } catch (err) {
