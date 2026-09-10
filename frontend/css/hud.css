@@ -1,6 +1,6 @@
 /* ═════════════════════════════════════════════════════════════════════
-   VOIDSHARE // SPOTLIGHT HOTKEY HUD PALETTE
-   Floating Obsidian Frosted Glass Command Interface
+   OMEGA CORE // COMMAND PALETTE & DESKTOP OVERLAY (HUD)
+   Raycast / Spotlight-Inspired Intelligent Command Interface
    ═════════════════════════════════════════════════════════════════════ */
 
 .hud-overlay-backdrop {
@@ -9,17 +9,17 @@
   left: 0;
   width: 100vw;
   height: 100vh;
-  background: rgba(3, 4, 6, 0.72);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: rgba(4, 5, 8, 0.70);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   display: flex;
   justify-content: center;
   align-items: flex-start;
-  padding-top: 14vh;
+  padding-top: 12vh;
   z-index: 9999;
   opacity: 0;
   visibility: hidden;
-  transition: opacity 160ms var(--ease-out), visibility 160ms;
+  transition: opacity 140ms var(--ease-out), visibility 140ms;
 }
 
 .hud-overlay-backdrop.active {
@@ -28,18 +28,18 @@
 }
 
 .hud-window {
-  width: 680px;
-  max-width: 94vw;
+  width: 660px;
+  max-width: 92vw;
   background: var(--bg-glass-hud);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: var(--radius-xl);
+  border: 1px solid var(--border-medium);
+  border-radius: var(--radius-lg);
   box-shadow: var(--shadow-hud);
   backdrop-filter: blur(var(--backdrop-blur-hud));
   -webkit-backdrop-filter: blur(var(--backdrop-blur-hud));
   position: relative;
   overflow: hidden;
-  transform: translateY(-8px) scale(0.98);
-  transition: all 200ms var(--ease-out);
+  transform: translateY(-6px) scale(0.985);
+  transition: transform 160ms var(--ease-out), opacity 160ms var(--ease-out);
   display: flex;
   flex-direction: column;
 }
@@ -48,41 +48,41 @@
   transform: translateY(0) scale(1);
 }
 
-/* ─── Specular Top Highlight Glow ─── */
+/* ─── Top Hairline ─── */
 .hud-window::before {
   content: '';
   position: absolute;
   top: 0;
-  left: 10%;
-  right: 10%;
+  left: 0;
+  right: 0;
   height: 1px;
-  background: linear-gradient(90deg, transparent, rgba(0, 240, 255, 0.7), transparent);
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.12), transparent);
 }
 
 /* ─── HUD Input Bar ─── */
 .hud-input-row {
   display: flex;
   align-items: center;
-  padding: 16px 20px;
-  gap: 14px;
+  padding: 14px 18px;
+  gap: 12px;
   border-bottom: 1px solid var(--border-subtle);
-  background: rgba(0, 0, 0, 0.25);
+  background: rgba(15, 17, 24, 0.4);
   position: relative;
 }
 
 .hud-brand-icon {
-  width: 32px;
-  height: 32px;
-  border-radius: var(--radius-md);
-  background: linear-gradient(135deg, var(--accent-cyan) 0%, var(--accent-violet) 100%);
-  color: #050608;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-3);
+  border: 1px solid var(--border-medium);
+  color: var(--text-primary);
   display: flex;
   align-items: center;
   justify-content: center;
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-weight: 700;
-  font-size: 15px;
-  box-shadow: 0 0 14px var(--accent-cyan-glow);
+  font-size: 13px;
   flex-shrink: 0;
 }
 
@@ -92,8 +92,8 @@
   border: none;
   outline: none;
   font-family: var(--font-sans);
-  font-size: 16px;
-  font-weight: 500;
+  font-size: 15px;
+  font-weight: 400;
   color: var(--text-heading);
 }
 
@@ -101,31 +101,38 @@
   color: var(--text-muted);
 }
 
+/* ─── Inline Intent Badge ─── */
 .hud-intent-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border-radius: var(--radius-full);
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: var(--radius-xs);
   font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 600;
-  background: rgba(0, 240, 255, 0.12);
-  border: 1px solid rgba(0, 240, 255, 0.3);
-  color: var(--accent-cyan);
-  transition: all var(--trans-fast);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-medium);
+  color: var(--text-secondary);
 }
 
 .hud-intent-chip.intent-action {
-  background: rgba(245, 158, 11, 0.12);
-  border-color: rgba(245, 158, 11, 0.35);
   color: var(--status-thinking);
+  border-color: rgba(245, 158, 11, 0.3);
+  background: var(--status-thinking-dim);
 }
 
 .hud-intent-chip.intent-workspace {
-  background: rgba(108, 99, 255, 0.15);
-  border-color: rgba(108, 99, 255, 0.4);
-  color: var(--accent-purple);
+  color: var(--accent-indigo);
+  border-color: rgba(129, 140, 248, 0.3);
+  background: rgba(99, 102, 241, 0.12);
+}
+
+.hud-intent-chip.intent-memory {
+  color: var(--accent-cyan);
+  border-color: rgba(56, 189, 248, 0.3);
+  background: rgba(56, 189, 248, 0.12);
 }
 
 .hud-close-btn {
@@ -134,98 +141,337 @@
   color: var(--text-muted);
   cursor: pointer;
   padding: 4px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-xs);
   display: flex;
   align-items: center;
   justify-content: center;
+  transition: color var(--trans-fast), background var(--trans-fast);
 }
 
 .hud-close-btn:hover {
   color: var(--text-heading);
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--bg-surface-3);
+}
+
+/* ─── Active Context Strip (Under Input) ─── */
+.hud-context-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 18px;
+  background: rgba(8, 9, 13, 0.4);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.hud-context-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hud-context-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--status-online);
+  flex-shrink: 0;
 }
 
 /* ─── HUD Body & Dynamic Sections ─── */
 .hud-body {
-  max-height: 420px;
+  max-height: 380px;
   overflow-y: auto;
-  padding: 12px 0;
+  padding: 8px 0;
 }
 
 .hud-section-header {
-  padding: 6px 20px;
-  font-size: 11px;
+  padding: 6px 18px 4px 18px;
+  font-size: 10.5px;
   font-family: var(--font-mono);
   color: var(--text-muted);
   text-transform: uppercase;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.05em;
 }
 
 .hud-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 20px;
+  padding: 8px 18px;
   cursor: pointer;
   transition: background var(--trans-fast);
-  border-left: 2px solid transparent;
 }
 
 .hud-item:hover, .hud-item.selected {
-  background: rgba(255, 255, 255, 0.05);
-  border-left-color: var(--accent-cyan);
+  background: var(--bg-surface-hover);
 }
 
 .hud-item-left {
   display: flex;
   align-items: center;
   gap: 12px;
+  min-width: 0;
 }
 
 .hud-item-icon {
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--accent-cyan);
-  font-size: 14px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  flex-shrink: 0;
+}
+
+.hud-item.selected .hud-item-icon {
+  color: var(--text-heading);
 }
 
 .hud-item-title {
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 500;
   color: var(--text-heading);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .hud-item-sub {
   font-size: 11.5px;
   color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .hud-item-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
-/* ─── HUD Streaming AI Response Box ─── */
-.hud-stream-box {
-  padding: 16px 20px;
-  font-size: 13.5px;
-  line-height: 1.6;
-  color: var(--text-primary);
-  max-height: 340px;
+.hud-item-right kbd {
+  font-size: 10.5px;
+  padding: 2px 5px;
+  background: var(--bg-surface-3);
+  border: 1px solid var(--border-medium);
+  border-radius: var(--radius-xs);
+  color: var(--text-muted);
+}
+
+/* ─── State: Thinking / Loading Shimmer ─── */
+.hud-loading-state {
+  padding: 24px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.hud-shimmer-bar {
+  height: 2px;
+  width: 100%;
+  background: linear-gradient(90deg, transparent, var(--accent-primary), transparent);
+  background-size: 200% 100%;
+  animation: hudShimmer 1.2s infinite ease-in-out;
+  border-radius: 2px;
+}
+
+@keyframes hudShimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+.hud-loading-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+}
+
+/* ─── State: Streaming & Response Output ─── */
+.hud-response-view {
+  padding: 16px 18px;
+  max-height: 380px;
   overflow-y: auto;
-  border-top: 1px solid var(--border-subtle);
-  background: rgba(0, 0, 0, 0.15);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.hud-query-pill {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.hud-query-pill strong {
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.hud-markdown-content {
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--text-primary);
+}
+
+.hud-markdown-content p {
+  margin-bottom: 8px;
+}
+
+.hud-markdown-content p:last-child {
+  margin-bottom: 0;
+}
+
+.hud-markdown-content strong {
+  color: var(--text-heading);
+  font-weight: 600;
+}
+
+.hud-markdown-content code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 2px 5px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-surface-3);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-code);
+}
+
+.hud-code-block {
+  margin: 10px 0;
+  border-radius: var(--radius-sm);
+  background: #08090D;
+  border: 1px solid var(--border-medium);
+  overflow: hidden;
+}
+
+.hud-code-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 4px 10px;
+  background: var(--bg-surface-2);
+  border-bottom: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.hud-code-copy {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 10.5px;
+  padding: 2px 6px;
+  border-radius: var(--radius-xs);
+}
+
+.hud-code-copy:hover {
+  color: var(--text-primary);
+  background: var(--bg-surface-3);
+}
+
+.hud-code-content {
+  padding: 10px 12px;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-code);
+}
+
+/* ─── State: Workspace Result Card ─── */
+.hud-workspace-card {
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-medium);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hud-ws-title-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.hud-ws-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-heading);
+}
+
+.hud-app-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.hud-app-pill {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  padding: 2px 7px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-surface-3);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+/* ─── State: Action Feedback Card ─── */
+.hud-action-card {
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-medium);
+  border-radius: var(--radius-md);
+  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.hud-action-success {
+  border-color: rgba(16, 185, 129, 0.3);
+  background: rgba(16, 185, 129, 0.05);
+}
+
+.hud-action-error {
+  border-color: rgba(244, 63, 94, 0.3);
+  background: rgba(244, 63, 94, 0.05);
+}
+
+/* ─── Streaming Caret ─── */
+.hud-cursor {
+  display: inline-block;
+  width: 6px;
+  height: 13px;
+  background: var(--accent-primary);
+  margin-left: 3px;
+  vertical-align: -1px;
+  animation: hudBlink 1s infinite ease-in-out;
+}
+
+@keyframes hudBlink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
 }
 
 /* ─── HUD Footer ─── */
 .hud-footer {
-  padding: 10px 20px;
+  padding: 8px 18px;
   border-top: 1px solid var(--border-subtle);
-  background: rgba(0, 0, 0, 0.3);
+  background: rgba(10, 12, 17, 0.6);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -237,11 +483,21 @@
 .hud-shortcuts {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
 }
 
 .hud-shortcut-item {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
 }
+
+.hud-shortcut-item kbd {
+  font-size: 10px;
+  padding: 1px 4px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+

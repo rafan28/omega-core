@@ -31,24 +31,25 @@ logger = setup_logger("jarvis.overlay")
 
 # ─── Design Constants ─────────────────────────────────────────────
 
-BG_PRIMARY = "#0D0D0D"
-BG_SECONDARY = "#161616"
-BG_INPUT = "#1A1A1A"
-BG_HOVER = "#222222"
-ACCENT = "#6C63FF"
-ACCENT_DIM = "#4A42CC"
-TEXT_PRIMARY = "#FFFFFF"
-TEXT_SECONDARY = "#888888"
-TEXT_MUTED = "#555555"
-BORDER = "#2A2A2A"
-STATUS_ONLINE = "#4ADE80"
-STATUS_THINKING = "#FBBF24"
+BG_PRIMARY = "#090A0F"
+BG_SECONDARY = "#0F1117"
+BG_INPUT = "#151822"
+BG_HOVER = "#1E2230"
+ACCENT = "#4F5BFF"
+ACCENT_DIM = "#3730A3"
+TEXT_PRIMARY = "#F8FAFC"
+TEXT_SECONDARY = "#CBD5E1"
+TEXT_MUTED = "#64748B"
+BORDER = "#1E232E"
+STATUS_ONLINE = "#10B981"
+STATUS_THINKING = "#F59E0B"
 OVERLAY_WIDTH = 640
 OVERLAY_HEIGHT = 480
-CORNER_RADIUS = 16
+CORNER_RADIUS = 14
 
 
 # ─── Streaming Worker Thread ─────────────────────────────────────
+
 
 class StreamWorker(QThread):
     """Background thread that streams responses from the FastAPI server."""
@@ -156,12 +157,12 @@ class JarvisOverlay(QWidget):
         top_bar = QHBoxLayout()
         top_bar.setContentsMargins(0, 0, 0, 0)
 
-        # Jarvis label
-        jarvis_label = QLabel("JARVIS")
-        jarvis_label.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+        # Omega label
+        jarvis_label = QLabel("OMEGA CORE")
+        jarvis_label.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
         jarvis_label.setStyleSheet(f"""
-            color: {ACCENT};
-            letter-spacing: 3px;
+            color: {TEXT_PRIMARY};
+            letter-spacing: 2px;
             padding: 0;
         """)
         top_bar.addWidget(jarvis_label)
@@ -183,8 +184,8 @@ class JarvisOverlay(QWidget):
                 color: {TEXT_MUTED};
                 background: transparent;
                 border: none;
-                font-size: 14px;
-                border-radius: 12px;
+                font-size: 13px;
+                border-radius: 6px;
             }}
             QPushButton:hover {{
                 color: {TEXT_PRIMARY};
@@ -198,40 +199,39 @@ class JarvisOverlay(QWidget):
 
         # ─── Input Area ──────────────────────────────────────
         input_container = QHBoxLayout()
-        input_container.setSpacing(12)
+        input_container.setSpacing(10)
 
-        # J badge
-        badge = QLabel("J")
-        badge.setFixedSize(40, 40)
+        # Omega brand badge
+        badge = QLabel("Ω")
+        badge.setFixedSize(36, 36)
         badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        badge.setFont(QFont("Segoe UI", 16, QFont.Weight.Bold))
+        badge.setFont(QFont("Segoe UI", 15, QFont.Weight.Bold))
         badge.setStyleSheet(f"""
             QLabel {{
                 color: {TEXT_PRIMARY};
-                background: qlineargradient(
-                    x1:0, y1:0, x2:1, y2:1,
-                    stop:0 {ACCENT}, stop:1 {ACCENT_DIM}
-                );
-                border-radius: 10px;
+                background-color: {BG_HOVER};
+                border: 1px solid {BORDER};
+                border-radius: 8px;
             }}
         """)
         input_container.addWidget(badge)
 
         # Text input
         self.input_field = QLineEdit()
-        self.input_field.setPlaceholderText("Ask Jarvis anything...")
-        self.input_field.setFont(QFont("Segoe UI", 14))
-        self.input_field.setFixedHeight(48)
+        self.input_field.setPlaceholderText("Search commands, memory, or ask Omega...")
+        self.input_field.setFont(QFont("Segoe UI", 13))
+        self.input_field.setFixedHeight(44)
         self.input_field.setStyleSheet(f"""
             QLineEdit {{
                 color: {TEXT_PRIMARY};
                 background-color: {BG_INPUT};
                 border: 1px solid {BORDER};
-                border-radius: 10px;
-                padding: 0 16px;
+                border-radius: 8px;
+                padding: 0 14px;
                 selection-background-color: {ACCENT};
             }}
             QLineEdit:focus {{
+
                 border-color: {ACCENT};
             }}
             QLineEdit::placeholder {{

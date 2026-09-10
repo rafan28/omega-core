@@ -3,13 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>VoidShare // Local AI Operating Layer & Workspace Intelligence</title>
+  <title>Omega Core // Local AI Operating Layer & Workspace Intelligence</title>
   <meta name="description" content="Local, privacy-first AI operating layer for Windows that understands your active workflow, semantic vector memory, workspaces, and RAG intelligence." />
 
   <!-- Preconnect Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
 
   <!-- Design System & Stylesheets -->
   <link rel="stylesheet" href="css/theme.css" />
@@ -25,46 +25,58 @@
     <!-- ─── Sidebar Navigation ─── -->
     <aside class="sidebar">
       <div class="sidebar-header">
-        <div class="brand-badge">V</div>
+        <div class="brand-badge">Ω</div>
         <div class="brand-text">
-          <span class="brand-title">VOIDSHARE</span>
+          <span class="brand-title">OMEGA CORE</span>
           <span class="brand-subtitle">LOCAL AI OS</span>
         </div>
       </div>
 
       <nav class="nav-menu">
         <a href="#dashboard" class="nav-item active" data-view="dashboard">
-          <span class="nav-icon">⚡</span>
+          <span class="nav-icon">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          </span>
           <span class="nav-text">Command Hub</span>
           <span class="nav-shortcut">1</span>
         </a>
 
         <a href="#chat" class="nav-item" data-view="chat">
-          <span class="nav-icon">💬</span>
+          <span class="nav-icon">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          </span>
           <span class="nav-text">RAG Assistant</span>
           <span class="nav-shortcut">2</span>
         </a>
 
         <a href="#memory" class="nav-item" data-view="memory">
-          <span class="nav-icon">🧠</span>
+          <span class="nav-icon">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          </span>
           <span class="nav-text">Vector Memory</span>
           <span class="nav-shortcut">3</span>
         </a>
 
         <a href="#workspaces" class="nav-item" data-view="workspaces">
-          <span class="nav-icon">🗂️</span>
+          <span class="nav-icon">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>
+          </span>
           <span class="nav-text">Workspaces</span>
           <span class="nav-shortcut">4</span>
         </a>
 
         <a href="#privacy" class="nav-item" data-view="privacy">
-          <span class="nav-icon">🛡️</span>
+          <span class="nav-icon">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          </span>
           <span class="nav-text">Privacy Gate</span>
           <span class="nav-shortcut">5</span>
         </a>
 
         <a href="#retention" class="nav-item" data-view="retention">
-          <span class="nav-icon">🧹</span>
+          <span class="nav-icon">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+          </span>
           <span class="nav-text">Retention & TTL</span>
           <span class="nav-shortcut">6</span>
         </a>
@@ -73,8 +85,8 @@
       <div class="sidebar-footer">
         <div class="hotkey-trigger-card" id="sidebar-hotkey-trigger">
           <div class="hotkey-info">
-            <span class="hotkey-label">Spotlight HUD</span>
-            <span class="hotkey-desc">Global Quick Palette</span>
+            <span class="hotkey-label">Command Palette</span>
+            <span class="hotkey-desc">Spotlight Desktop HUD</span>
           </div>
           <kbd>Ctrl+K</kbd>
         </div>
@@ -105,7 +117,7 @@
           </div>
 
           <button class="vs-btn vs-btn-secondary vs-btn-sm" id="topbar-hud-btn">
-            <span>⚡ Command</span>
+            <span>Command Palette</span>
             <kbd>Ctrl+K</kbd>
           </button>
         </div>
@@ -129,16 +141,16 @@
   <div class="hud-overlay-backdrop" id="hud-overlay-backdrop">
     <div class="hud-window">
       <div class="hud-input-row">
-        <div class="hud-brand-icon">V</div>
+        <div class="hud-brand-icon">Ω</div>
         <input 
           type="text" 
           id="hud-input" 
           class="hud-input" 
-          placeholder="Search memory, launch workspaces, or ask VoidShare..."
+          placeholder="Search memory, launch workspaces, or ask Omega..."
           autocomplete="off"
           spellcheck="false"
         />
-        <span class="hud-intent-chip" id="hud-intent-chip" style="display: none;">⚡ INTENT</span>
+        <span class="hud-intent-chip" id="hud-intent-chip" style="display: none;">INTENT</span>
         <button class="hud-close-btn" id="hud-close-btn" title="Close (Esc)">✕</button>
       </div>
 
@@ -152,7 +164,7 @@
           <div class="hud-shortcut-item"><kbd>Esc</kbd> <span>Dismiss</span></div>
         </div>
         <div style="font-family: var(--font-mono); color: var(--text-muted);" id="hud-active-win">
-          Active: Tracking Windows
+          Active: Windows Desktop Operating Layer
         </div>
       </div>
     </div>
@@ -166,3 +178,4 @@
 
 </body>
 </html>
+
