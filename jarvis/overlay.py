@@ -107,6 +107,10 @@ class StreamWorker(QThread):
         self.message = message
         self.api_url = api_url
         self.api_key = api_key
+        self._stopped = False
+
+    def stop(self):
+        self._stopped = True
 
     def run(self):
         try:
@@ -117,22 +121,30 @@ class StreamWorker(QThread):
                 stream=True, timeout=60,
             )
             if response.status_code != 200:
-                self.stream_error.emit(f"API Error ({response.status_code})")
+                if not self._stopped:
+                    self.stream_error.emit(f"API Error ({response.status_code})")
                 return
             for line in response.iter_lines(decode_unicode=True):
+                if self._stopped:
+                    break
                 if line.startswith("data: "):
                     data = line[6:]
                     if data == "[DONE]":
                         break
                     if data.startswith("[ERROR]"):
-                        self.stream_error.emit(data)
+                        if not self._stopped:
+                            self.stream_error.emit(data)
                         break
-                    self.token_received.emit(data)
-            self.stream_finished.emit()
+                    if not self._stopped:
+                        self.token_received.emit(data)
+            if not self._stopped:
+                self.stream_finished.emit()
         except requests.ConnectionError:
-            self.stream_error.emit("Cannot connect to Omega API on localhost:8000.")
+            if not self._stopped:
+                self.stream_error.emit("Cannot connect to Omega API on localhost:8000. Is run_api.py running?")
         except Exception as e:
-            self.stream_error.emit(str(e))
+            if not self._stopped:
+                self.stream_error.emit(str(e))
 
 
 # ---- Local Desktop Application & File Discovery Engine ----
@@ -367,7 +379,6 @@ class DesktopSearchEngine:
         for b in self.built_in_apps:
             btitle = b["title"]
             if btitle in apps:
-                # Update keywords and shortcut from built-in if better
                 apps[btitle]["keywords"] = list(set(apps[btitle]["keywords"] + b["keywords"]))
                 if b.get("shortcut") and not apps[btitle].get("shortcut"):
                     apps[btitle]["shortcut"] = b["shortcut"]
@@ -386,10 +397,8 @@ class DesktopSearchEngine:
     def _scan_recent_and_desktop_files(self):
         recent_dir = os.path.expandvars(r"%APPDATA%\Microsoft\Windows\Recent")
         desktop_dir = os.path.expanduser("~/Desktop")
-        downloads_dir = os.path.expanduser("~/Downloads")
 
         files_list = []
-        # Recent files
         if os.path.exists(recent_dir):
             try:
                 for f in os.listdir(recent_dir)[:100]:
@@ -412,7 +421,6 @@ class DesktopSearchEngine:
             except Exception:
                 pass
 
-        # Desktop items
         if os.path.exists(desktop_dir):
             try:
                 for f in os.listdir(desktop_dir):
@@ -1536,8 +1544,9 @@ class JarvisOverlay(QWidget):
         f_path = data.get("path", "") or cmd
         logger.info(f"Executing: {data.get('title')} ({itype}: {f_path})")
 
-        # Hide overlay so user sees the launched target
-        self.animate_hide()
+        # Non-AI items launch external processes, so dismiss overlay
+        if itype in ("app", "file", "folder", "settings", "workspace"):
+            self.animate_hide()
 
         if itype == "app":
             try:
@@ -1564,6 +1573,7 @@ class JarvisOverlay(QWidget):
             if cmd == "system_info":
                 self._fetch_system_diagnostics()
             else:
+                self.animate_hide()
                 try:
                     subprocess.Popen(cmd, shell=True)
                 except Exception as e:
@@ -1576,6 +1586,7 @@ class JarvisOverlay(QWidget):
             except Exception:
                 pass
         elif itype == "ai":
+            # For AI queries, remain in overlay and show the stream
             self._start_ai_stream(cmd)
 
     def _fetch_system_diagnostics(self):
@@ -1607,6 +1618,15 @@ class JarvisOverlay(QWidget):
 
     def _start_ai_stream(self, query):
         self._start_ai_stream_view(query)
+        # Safely shut down prior stream worker if running
+        if self.stream_worker is not None:
+            if self.stream_worker.isRunning():
+                self.stream_worker.stop()
+                self.stream_worker.quit()
+                self.stream_worker.wait(500)
+            self.stream_worker.deleteLater()
+            self.stream_worker = None
+
         self.stream_worker = StreamWorker(query, self.api_url, self.api_key)
         self.stream_worker.token_received.connect(self._on_stream_token)
         self.stream_worker.stream_finished.connect(self._on_stream_done)
@@ -1781,6 +1801,13 @@ class JarvisOverlay(QWidget):
             self.animate_hide()
         else:
             self.animate_show()
+
+    def closeEvent(self, event):
+        if self.stream_worker is not None and self.stream_worker.isRunning():
+            self.stream_worker.stop()
+            self.stream_worker.quit()
+            self.stream_worker.wait(500)
+        super().closeEvent(event)
 
 
 def start_overlay():
