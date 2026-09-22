@@ -4,6 +4,27 @@ All notable changes to the Jarvis Core project are documented in this file.
 
 The project follows a 30-day sprint structure from foundation to a production-grade local AI operating layer.
 
+## [2.0.0] - 2026-09-22 (Omega v2 — Unified Backend + Liquid Glass Shell)
+
+### Phase A: Unified Backend
+- New `omega/` package: query router (search/action/ai/memory, deterministic-first), desktop `SearchService` with real `.lnk` resolution via COM, rapidfuzz fuzzy/alias/acronym matching, frequency+recency ranking, and `OmegaService` facade.
+- New API namespace `/omega/*`: `search`, `router`, `plan`, `execute`, `launch`, `history`, `history/{id}/undo`.
+
+### Phase B: Computer Control + Action Planner (safe set)
+- `omega/computer/`: applications, windows (DPI-aware ops + snap), files (create/rename/move/copy/search — deletion permanently excluded), system (ms-settings deep links, pycaw volume/mute, screenshots), keyboard (validated, foreground-only, rate-limited).
+- `omega/ai/planner.py`: Pydantic `ActionPlan` schema; LLM plans validated against a strict tool whitelist (hazard tools unrepresentable); permission tiers L1 auto / L2 confirm / L3 forbidden; deterministic fast paths so common commands never touch the LLM; hard 10s LLM timeout with graceful fallback.
+- Executor with per-tool arg whitelisting + forbidden-arg veto; every action verified by re-reading system state.
+- `ActionHistory`: threaded SQLite recorder, `action_history` + `usage_counts` tables, undo for rename/move/copy/volume.
+
+### Phase C: Tauri 2 + React Shell (liquid glass)
+- Frameless, always-on-top, transparent spotlight; global Alt+Space hotkey; tray with quit; hide-on-blur; API key read from config.json at runtime.
+- Liquid-glass design system: backdrop blur + saturation, mask-composite hairline border, inner top highlight, dual shadows, single reserved accent, spring motion, reduced-motion + light-theme support. UI ships at ~3.3 kB gzipped.
+- One palette, three states: capsule → results → AI (SSE streaming) / plan card (steps, risk chip, Run/Cancel, per-step verification).
+
+### Phase D: Quality
+- 45 new tests (planner, router, search scoring, history/undo, API smoke); suite at 202 passing.
+- README rewritten to the Omega identity; conftest kills LLM calls in tests.
+
 ---
 
 ## [1.0.0] - 2026-09-05 (Days 1–30 Completion)

@@ -1,214 +1,163 @@
-# Jarvis Core
+# Omega Core
 
 [![Python](https://img.shields.io/badge/Python-3.11%20%7C%203.12%20%7C%203.13-blue.svg)](https://www.python.org/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688.svg)](https://fastapi.tiangolo.com/)
-[![FAISS](https://img.shields.io/badge/FAISS-CPU-orange.svg)](https://github.com/facebookresearch/faiss)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688.svg)](https://fastapi.dev/)
+[![Tauri](https://img.shields.io/badge/Shell-Tauri%202-FFC131.svg)](https://tauri.app/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-A local, privacy-first AI operating layer for Windows that understands what you're working on, remembers your activity, and helps you continue, search, automate tasks, and switch workspaces using natural language.
+> **"Tell me what you want your computer to do."**
+
+Omega is a privacy-first, local AI operating layer for Windows. It understands
+your computer context — apps, files, projects, activity history — and lets you
+search, automate, and control your machine through one minimal, liquid-glass
+command palette. Everything runs on your machine: SQLite, FAISS, and a local
+Ollama model. No cloud, no telemetry.
 
 ---
 
-## Key Features
+## Highlights
 
-- 🧠 **Semantic Activity Memory**: Automatically logs active Windows foreground applications and files, embedding history with `sentence-transformers` (`all-MiniLM-L6-v2`) and vector search via **FAISS**.
-- 💬 **RAG Chat & LLM Integration**: Uses local Ollama LLMs (e.g. `llama3.2`) with streaming and multi-turn context retrieval tailored to your recent projects and tasks.
-- ⚡ **Natural Language Action Engine**: Dispatches system actions (opening apps, URLs, capturing workspace snapshots, querying system metrics) via intent classification.
-- 🗂️ **Workspace Management**: Group applications into named workspaces (`code`, `research`, `design`) and launch or restore them with a single voice or text prompt.
-- 🛡️ **Privacy & Redaction Engine**: Exclude specific apps (e.g., password managers) and automatically redact sensitive window titles (e.g., incognito, passwords) before logging.
-- 🧹 **Automated Retention & Cleanup**: Configurable retention policies (default 30 days) with scheduled memory vacuuming and FAISS vector pruning.
-- 💡 **Learning Concepts & Summaries**: Extracts key technical concepts and generates daily/weekly AI summaries of your development sessions.
-- 🖥️ **Spotlight Desktop Overlay**: Floating HUD (`PyQt6`) accessible globally via `Ctrl+Shift+Space` for instant access anywhere on Windows.
-- 🌐 **Production FastAPI REST API**: 20+ documented endpoints protected with API key authentication, rate limiting, and request logging.
-- 🐳 **Docker Ready**: Standalone container deployment for the API server with health checks and volume persistence.
+- 🔍 **Unified launcher** — apps, files, folders, settings, workspaces with
+  fuzzy + alias + acronym matching, real `.lnk` resolution, and
+  frequency/recency ranking that learns what you use.
+- 🧠 **Local RAG memory** — activity is embedded with `all-MiniLM-L6-v2` and
+  indexed in FAISS; daily/weekly summaries answer "what was I working on?"
+- ⚡ **Action planner** — natural language becomes a validated, typed plan
+  (`Plan → Validate → Risk → Permission → Execute → Verify`). The LLM can
+  only emit plans whose tools exist in a strict whitelist; it never touches
+  a shell.
+- 🛡️ **Permission tiers** — safe actions run automatically, disruptive ones
+  ask in the overlay, hazard classes (delete / shell / registry / kill) are
+  *unrepresentable* in the plan schema.
+- ✅ **Verification + undo** — every action is verified by re-reading system
+  state; reversible actions (rename/move/copy/volume) can be undone from
+  action history.
+- 🪟 **Liquid-glass shell** — Tauri 2 + React + TypeScript spotlight with
+  Alt+Space, tray, one-palette-three-states UX (capsule → results →
+  AI/plan), real backdrop blur, and 3.3 kB of gzipped UI.
 
----
-
-## System Architecture
+## Architecture
 
 ```
-                               ┌───────────────────────────┐
-                               │     Desktop HUD Overlay   │ (Ctrl+Shift+Space)
-                               │         (PyQt6)           │
-                               └─────────────┬─────────────┘
-                                             │ HTTP / IPC
-┌───────────────────────────┐  Poller        ▼
-│ Windows Foreground Window │ ────────▶ ActivityTracker ────▶ PrivacyManager
-└───────────────────────────┘                │                 (Exclusions/Redactions)
-                                             ▼
-                                          Memory (SQLite)
-                                        ┌────┴────┐
-                                        ▼         ▼
-┌──────────────────┐           EmbeddingPipeline   DailySummarizer
-│ Ollama Local LLM │                 │ FAISS             │
-└────────┬─────────┘                 ▼                   ▼
-         ▲                    ContextBuilder     Weekly Summaries & Concepts
-         │                           │
-         └───────────────────────────┤
-                                     ▼
-                          ActionDispatcher / IntentClassifier
-                         ┌───────────┴───────────┐
-                         ▼                       ▼
-                   System Actions       WorkspaceManager
-                   (Apps, URLs, Stats)  (Presets & Restore)
+            Alt+Space ──▶  ┌──────────────────────────┐
+                           │   TAURI SHELL (Rust)     │  window · hotkey · tray
+                           │   React + TS webview     │  capsule → panel → AI
+                           └────────────┬─────────────┘
+                                 HTTP / SSE (localhost:8000)
+                                        ▼
+                           ┌──────────────────────────┐
+                           │   FASTAPI API LAYER      │  auth · rate limit · logs
+                           └────────────┬─────────────┘
+                     ┌──────────────────┼──────────────────┐
+                     ▼                  ▼                  ▼
+               /omega/search      /omega/router       /omega/execute
+                     │                  │                  │
+                     ▼                  ▼                  ▼
+              SearchService        Query Router       Action Planner
+              (apps·files·lnk)   (search|action|     (validate · risk ·
+                     │            ai|memory)          permission)
+                     │                                     │
+                     │                                     ▼
+                     │                             Computer Control
+                     │                             apps · windows · files
+                     │                             system · keyboard
+                     │                                     │
+                     └──────────────┬──────────────────────┘
+                                    ▼
+                     ┌────────────────────────────────┐
+                     │   LOCAL KNOWLEDGE              │
+                     │   SQLite + FAISS + MiniLM      │
+                     │   activity · projects ·        │
+                     │   summaries · workspaces ·     │
+                     │   action history + undo        │
+                     └────────────────┬───────────────┘
+                                      ▼
+                                  Ollama (local LLM)
 ```
-
----
 
 ## Quick Start
 
-### 1. Prerequisites
-- **Python 3.11+**
-- **[Ollama](https://ollama.com/)** installed and running:
-  ```bash
-  ollama pull llama3.2
-  ```
+### Prerequisites
+- **Python 3.11+**, **Node 18+**, **Rust** (for the shell)
+- **[Ollama](https://ollama.com/)** running locally: `ollama pull llama3.2`
 
-### 2. Local Installation (Windows)
+### 1. Backend
 ```powershell
-# Clone repository
-git clone https://github.com/YOUR_USERNAME/jarvis-core.git
-cd jarvis-core
-
-# Create virtual environment
-python -m venv venv
-.\venv\Scripts\activate
-
-# Install all dependencies
+python -m venv venv; .\venv\Scripts\activate
 pip install -r requirements.txt
-
-# Copy and configure environment variables
-cp .env.example .env
+copy .env.example .env        # set JARVIS_API_KEY
+uvicorn api.main:app --host 127.0.0.1 --port 8000
 ```
 
-### 3. Running Jarvis
-
-#### Interactive CLI & Tracker:
+### 2. Desktop shell
 ```powershell
-python main.py
+npm install
+npm run tauri dev             # development, with hot reload
+npm run tauri build           # NSIS installer
 ```
 
-#### FastAPI Backend Server:
-```powershell
-uvicorn api.main:app --host 127.0.0.1 --port 8000 --reload
-```
-Interactive Swagger docs will be available at: `http://127.0.0.1:8000/docs`.
+Press **Alt+Space** anywhere to summon Omega.
 
-#### Floating Desktop Overlay:
-```powershell
-python run_overlay.py
-```
-*Press `Ctrl+Shift+Space` anytime to summon Jarvis.*
+### 3. Legacy HUD (optional)
+`python run_overlay.py` still runs the previous PyQt6 overlay; it is
+scheduled for removal now that the Tauri shell reaches parity.
 
----
+## Omega API
 
-## Docker Deployment
+The unified interface used by the shell:
 
-The API backend can be deployed in a lightweight Linux container.
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` | `/omega/search?q=&cat=` | Ranked desktop search (apps, files, commands, workspaces) |
+| `POST` | `/omega/router` | Classify query mode: `search` / `action` / `ai` / `memory` |
+| `POST` | `/omega/plan` | Build + validate a plan without executing |
+| `POST` | `/omega/execute` | Run the plan pipeline (L2 plans require `confirmed: true`) |
+| `POST` | `/omega/launch` | Execute a launcher item from search results |
+| `GET` | `/omega/history` | Recent action history with verification results |
+| `POST` | `/omega/history/{id}/undo` | Undo a reversible action |
 
-```bash
-# Build and run with Docker Compose
-docker-compose up -d --build
+Plus all 20+ existing endpoints (`/chat`, `/chat/stream`, `/memory/*`,
+`/context`, `/workspaces/*`, `/actions/*`, `/privacy/*`, `/retention/*`).
+Authentication: `X-API-Key` header.
 
-# Check logs
-docker-compose logs -f jarvis-api
-```
+## Permission Tiers
 
----
-
-## CLI Commands
-
-| Command | Description |
-|---------|-------------|
-| `embed` | Index unindexed activity into FAISS vector database |
-| `search <query>` | Perform semantic search over activity memory |
-| `recent` | View recent activity entries |
-| `projects` | List all discovered projects and active file counts |
-| `project <name>` | View detailed history and files for a project |
-| `workspace list` | Show all configured workspaces |
-| `workspace launch <name>` | Launch apps in workspace |
-| `workspace snapshot <name>` | Save current running apps into workspace |
-| `privacy status` | View excluded apps and title redaction keywords |
-| `privacy exclude <app>` | Exclude an app from being tracked |
-| `cleanup [--dry-run]` | Prune memory entries older than retention window |
-| `summarize` | Trigger today's AI summary generation |
-| `summaries` | View recent AI summaries |
-| `concepts` | List extracted technical learning concepts |
-| `status` | Show tracker and background scheduler status |
-| `tokens` | Show current context token usage |
-
----
-
-## REST API Reference
-
-| Method | Endpoint | Description | Auth |
-|--------|----------|-------------|------|
-| `GET` | `/` | API status and component health | No |
-| `GET` | `/health` | Healthcheck endpoint for monitoring | No |
-| `POST` | `/chat` | Send message to LLM (with RAG context) | Yes |
-| `GET` | `/chat/history` | Retrieve conversation history | Yes |
-| `DELETE` | `/chat/history` | Clear active conversation history | Yes |
-| `GET` | `/memory/recent` | Get recent tracked activity entries | Yes |
-| `GET` | `/memory/today` | Get today's activity log | Yes |
-| `GET` | `/memory/date/{date}` | Get activity for specific `YYYY-MM-DD` | Yes |
-| `GET` | `/memory/stats` | Activity statistics & top applications | Yes |
-| `POST` | `/memory/embed` | Trigger FAISS embedding synchronization | Yes |
-| `GET` | `/memory/search` | Semantic vector search | Yes |
-| `GET` | `/memory/pinned` | Get pinned memories | Yes |
-| `POST` | `/memory/pin` | Pin an activity to memory | Yes |
-| `GET` | `/memory/concepts` | Get technical learning concepts | Yes |
-| `GET` | `/context` | Get compiled RAG context block | Yes |
-| `GET` | `/workspaces` | List all registered workspaces | Yes |
-| `POST` | `/workspaces` | Create or update workspace | Yes |
-| `POST` | `/workspaces/{name}/launch` | Launch all applications in workspace | Yes |
-| `POST` | `/workspaces/snapshot` | Snapshot open apps to workspace | Yes |
-| `DELETE` | `/workspaces/{name}` | Delete workspace | Yes |
-| `POST` | `/actions/dispatch` | Classify and dispatch natural language action | Yes |
-| `GET` | `/privacy/settings` | Get privacy rules and exclusions | Yes |
-| `POST` | `/privacy/exclude-app` | Add app to exclusion blacklist | Yes |
-| `DELETE` | `/privacy/exclude-app/{app}` | Remove app from blacklist | Yes |
-| `POST` | `/privacy/keyword` | Add title redaction keyword | Yes |
-| `DELETE` | `/privacy/keyword/{kw}` | Remove title redaction keyword | Yes |
-| `GET` | `/retention/status` | Memory age and retention stats | Yes |
-| `POST` | `/retention/cleanup` | Run retention cleanup (supports `?dry_run=true`) | Yes |
-
-*Authentication header: `X-API-Key: <your-api-key>`*
-
----
-
-## Testing
-
-Jarvis Core includes an extensive automated test suite covering unit tests, intent classification, workspace management, privacy redaction, and end-to-end FastAPI integration.
-
-```powershell
-# Run the complete test suite
-pytest -v
-
-# Run fast unit tests only
-pytest tests/test_workspaces.py tests/test_actions.py tests/test_privacy.py tests/test_intent.py -v
-
-# Run API integration tests
-pytest tests/test_api_integration.py -v
-```
-
----
+| Tier | Behavior | Examples |
+|------|----------|----------|
+| **L1 — Safe** | Auto-execute | open app/file/URL, focus window, settings pages, search, screenshots |
+| **L2 — Confirm** | Ask in overlay | close app, create/rename/move/copy, set volume, type text |
+| **L3 — Forbidden** | Not representable | delete files, shell commands, registry, killing untracked apps |
 
 ## Configuration
 
-Configuration can be customized via `config.json` or by setting `JARVIS_*` environment variables in `.env`:
+Key options in `config.json` (env overrides with `JARVIS_` prefix):
 
-| Key | Env Var | Default | Description |
-|-----|---------|---------|-------------|
-| `model` | `JARVIS_MODEL` | `llama3.2` | Ollama model name |
-| `max_context_tokens` | `JARVIS_MAX_CONTEXT_TOKENS` | `2048` | Maximum tokens for RAG injection |
-| `tracker_poll_interval` | `JARVIS_TRACKER_POLL_INTERVAL` | `30` | Seconds between window polls |
-| `embed_sync_interval_minutes` | `JARVIS_EMBED_SYNC_INTERVAL_MINUTES` | `15` | FAISS sync interval |
-| `memory_retention_days` | `JARVIS_MEMORY_RETENTION_DAYS` | `30` | Days to keep historical records |
-| `api_key` | `JARVIS_API_KEY` | `jarvis-dev-key...` | Secret key for REST API |
-| `requests_per_minute` | `JARVIS_REQUESTS_PER_MINUTE` | `60` | API rate limiter threshold |
+| Key | Default | Description |
+|-----|---------|-------------|
+| `model` | `llama3.2` | Ollama model |
+| `llm_timeout_seconds` | `10` | Hard timeout for planner LLM calls |
+| `api_key` | — | REST API key (`X-API-Key`) |
+| `tracker_poll_interval` | `30` | Activity poll seconds |
+| `memory_retention_days` | `30` | Retention window |
 
----
+## Testing
+
+```powershell
+pytest -q                     # 202 tests
+npm run build                 # shell typecheck + bundle
+cargo check --manifest-path src-tauri/Cargo.toml
+```
+
+## Roadmap
+
+- [x] Phase 1 — Foundation (memory, activity, RAG, API)
+- [x] Phase 2 — Launcher (desktop search service, ranking)
+- [x] Phase 3 — Desktop shell (Tauri 2 + React, liquid glass)
+- [x] Phase 4 — Action engine (planner, permissions, verification, undo)
+- [ ] Phase 5 — Windows UI Automation (in-app control)
+- [ ] Phase 6 — Browser intelligence (tabs, history, reopen)
+- [ ] Phase 7 — Intelligent agent (scenario orchestration)
 
 ## License
 
-MIT License © 2026 Jarvis Core Authors.
+MIT License © 2026 Omega Core Authors.

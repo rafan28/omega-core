@@ -1,5 +1,6 @@
 {
     "model": "llama3.2",
+    "llm_timeout_seconds": 10,
     "system_prompt": "You are Jarvis, a local AI assistant running on the user's Windows machine. You help them manage their work, remember what they were doing, and automate tasks. Be concise and direct. No fluff.",
     "max_context_tokens": 2048,
     "tracker_poll_interval": 30,

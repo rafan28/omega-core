@@ -1,0 +1,389 @@
+"""
+Desktop Search Service for Omega Core (backend, UI-agnostic).
+
+Ported from the PyQt6 overlay's DesktopSearchEngine and upgraded:
+  - real .lnk target resolution via comtypes (fixes icons + paths)
+  - rapidfuzz fuzzy matching (prefix / substring / fuzzy tiers)
+  - acronym + alias matching (vsc -> Visual Studio Code)
+  - frequency + recency ranking via ActionHistory.usage_map
+  - UWP app discovery via the Start Menu cache (Get-StartApps data)
+"""
+
+import os
+import re
+import time
+import subprocess
+import json
+
+from rapidfuzz import fuzz
+from jarvis.logger import setup_logger
+from omega.history import ActionHistory
+
+# NOTE: comtypes / COM is imported lazily inside _resolve_lnk(). Importing
+# it at module scope initializes COM in the loading thread and is known to
+# hang interpreter shutdown under pytest.
+
+# Cache directory for UWP/Start-Menu app list (refreshed periodically)
+_CACHE_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "logs")
+_START_APPS_CACHE = os.path.abspath(os.path.join(_CACHE_DIR, "start_apps_cache.json"))
+_CACHE_TTL = 3600 * 6  # 6 hours
+
+
+def _resolve_lnk(path):
+    """Resolve a .lnk shortcut to its target path via COM (Windows only).
+    COM is imported lazily and never during tests/unit usage."""
+    if not path.lower().endswith(".lnk"):
+        return None
+    try:
+        import comtypes.client
+        shell = comtypes.client.CreateObject("WScript.Shell")
+        shortcut = shell.CreateShortcut(path)
+        target = shortcut.Targetpath
+        icon = shortcut.IconLocation or ""
+        shell.Release()
+        return {"target": target or "", "icon": icon}
+    except Exception:
+        return None
+
+
+class SearchService:
+    """Indexes apps/files/commands/workspaces and answers ranked queries."""
+
+    def __init__(self, api_url="http://127.0.0.1:8000", api_key="",
+                 history=None):
+        self.api_url = api_url
+        self.api_key = api_key
+        self.history = history or ActionHistory()
+        self.items = []
+        self.built_in_apps = []
+        self.installed_apps = []
+        self.system_commands = []
+        self.recent_files = []
+        self.workspace_items = []
+        self._init_builtins()
+        # First index build happens in background thread (see scan_all)
+        import threading
+        self._t = threading.Thread(target=self.scan_all, daemon=True,
+                                   name="omega-search-index")
+        self._t.start()
+
+    # ── Built-in catalog (curated, always present) ────────────────
+
+    def _init_builtins(self):
+        import shutil
+        code_path = shutil.which("code") or os.path.expandvars(
+            r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe")
+        wt_path = shutil.which("wt") or shutil.which("wt.exe") or os.path.expandvars(
+            r"%LOCALAPPDATA%\Microsoft\WindowsApps\wt.exe")
+        ps_path = shutil.which("powershell") or os.path.expandvars(
+            r"%WINDIR%\System32\WindowsPowerShell\v1.0\powershell.exe")
+        exp_path = os.path.expandvars(r"%WINDIR%\explorer.exe")
+        np_path = shutil.which("notepad") or os.path.expandvars(r"%WINDIR%\notepad.exe")
+        tm_path = shutil.which("taskmgr") or os.path.expandvars(r"%WINDIR%\system32\taskmgr.exe")
+        calc_path = shutil.which("calc") or os.path.expandvars(r"%WINDIR%\system32\calc.exe")
+
+        def _e(p):
+            return p if p and os.path.exists(p) else ""
+
+        self.built_in_apps = [
+            {"id": "app_vscode", "title": "Visual Studio Code", "type": "app",
+             "sub": "Application", "path": _e(code_path), "command": "code",
+             "keywords": ["vscode", "vs code", "vsc", "code", "editor", "ide"]},
+            {"id": "app_wt", "title": "Windows Terminal", "type": "app",
+             "sub": "Application", "path": _e(wt_path), "command": "wt.exe",
+             "keywords": ["terminal", "wt", "console", "cmd", "shell"]},
+            {"id": "app_ps", "title": "Windows PowerShell", "type": "app",
+             "sub": "Application", "path": _e(ps_path), "command": "powershell.exe",
+             "keywords": ["powershell", "ps", "pwsh", "shell"]},
+            {"id": "app_explorer", "title": "File Explorer", "type": "app",
+             "sub": "Application", "path": _e(exp_path), "command": "explorer.exe",
+             "keywords": ["explorer", "files", "folder"]},
+            {"id": "app_notepad", "title": "Notepad", "type": "app",
+             "sub": "Application", "path": _e(np_path), "command": "notepad.exe",
+             "keywords": ["notepad", "notes", "text", "editor"]},
+            {"id": "app_taskmgr", "title": "Task Manager", "type": "app",
+             "sub": "Application", "path": _e(tm_path), "command": "taskmgr.exe",
+             "keywords": ["task manager", "taskmgr", "processes", "cpu"]},
+            {"id": "app_calc", "title": "Calculator", "type": "app",
+             "sub": "Application", "path": _e(calc_path), "command": "calc.exe",
+             "keywords": ["calculator", "calc", "math"]},
+        ]
+
+        self.system_commands = [
+            {"id": "cmd_settings", "title": "Open Settings", "type": "settings",
+             "sub": "System Command", "command": "ms-settings:", "path": "",
+             "keywords": ["settings", "control panel", "preferences"]},
+            {"id": "cmd_sound", "title": "Sound Settings", "type": "settings",
+             "sub": "System Command", "command": "ms-settings:sound", "path": "",
+             "keywords": ["sound", "volume", "audio", "mute"]},
+            {"id": "cmd_display", "title": "Display Settings", "type": "settings",
+             "sub": "System Command", "command": "ms-settings:display", "path": "",
+             "keywords": ["display", "monitor", "brightness"]},
+            {"id": "cmd_network", "title": "Network Settings", "type": "settings",
+             "sub": "System Command", "command": "ms-settings:network", "path": "",
+             "keywords": ["network", "wifi", "internet"]},
+            {"id": "cmd_bt", "title": "Bluetooth Settings", "type": "settings",
+             "sub": "System Command", "command": "ms-settings:bluetooth", "path": "",
+             "keywords": ["bluetooth", "pair", "device"]},
+            {"id": "cmd_sysinfo", "title": "System Diagnostics", "type": "action",
+             "sub": "Omega Command", "command": "system_info", "path": "",
+             "keywords": ["diagnostics", "cpu", "ram", "performance"]},
+            {"id": "cmd_lock", "title": "Lock Workstation", "type": "action",
+             "sub": "Security", "command": "rundll32.exe user32.dll,LockWorkStation",
+             "path": "", "keywords": ["lock", "screen", "log off"]},
+            # AI starters
+            {"id": "ai_sum", "title": "Summarize my work today", "type": "ai",
+             "sub": "Ask Omega", "command": "Summarize my work today", "path": "",
+             "keywords": ["summarize", "work", "today", "recap"]},
+            {"id": "ai_yst", "title": "What was I working on yesterday?",
+             "type": "ai", "sub": "Ask Omega",
+             "command": "What was I working on yesterday?", "path": "",
+             "keywords": ["yesterday", "working", "history"]},
+            {"id": "ai_act", "title": "Show my recent activity", "type": "ai",
+             "sub": "Ask Omega", "command": "Show my recent activity", "path": "",
+             "keywords": ["activity", "recent", "apps", "timeline"]},
+        ]
+
+    # ── Index build ───────────────────────────────────────────────
+
+    def scan_all(self):
+        """Full index build: Start Menu, UWP apps, recent files, workspaces."""
+        self._scan_start_menu()
+        self._scan_uwp_apps()
+        self._scan_recent_files()
+        self._scan_desktop()
+        self._fetch_workspaces()
+        self._assemble()
+        logger.info(f"Search index built: {len(self.items)} items")
+
+    def _scan_start_menu(self):
+        start_dirs = [
+            os.path.expandvars(r"%ProgramData%\Microsoft\Windows\Start Menu\Programs"),
+            os.path.expandvars(r"%APPDATA%\Microsoft\Windows\Start Menu\Programs"),
+        ]
+        apps = {}
+        skip_words = ["uninstall", "help", "readme", "documentation",
+                      "website", "manual", "license"]
+
+        for s_dir in start_dirs:
+            if not os.path.isdir(s_dir):
+                continue
+            for root, _, files in os.walk(s_dir):
+                for f in files:
+                    lf = f.lower()
+                    if not lf.endswith(".lnk"):
+                        continue
+                    title = f[:-4]
+                    tl = title.lower()
+                    if any(w in tl for w in skip_words):
+                        continue
+                    full = os.path.join(root, f)
+                    if title in apps:
+                        continue
+
+                    # Resolve the real target (fixes icons + dedup by target)
+                    info = _resolve_lnk(full)
+                    target = (info or {}).get("target", "")
+
+                    keywords = [tl, title.replace(" ", "")] + tl.split()
+                    apps[title] = {
+                        "id": f"app_{tl.replace(' ', '_')}",
+                        "title": title, "type": "app", "sub": "Application",
+                        "path": full, "target": target,
+                        "icon": (info or {}).get("icon", ""),
+                        "command": full,
+                        "keywords": keywords,
+                    }
+
+        # Merge built-ins
+        for b in self.built_in_apps:
+            existing = next((a for a in apps.values()
+                             if os.path.normcase(a.get("target", "")) ==
+                             os.path.normcase(b["path"]) and b["path"]), None)
+            if existing:
+                existing["keywords"] = sorted(set(
+                    existing["keywords"] + b["keywords"]))
+            else:
+                apps.setdefault(b["title"], b)
+
+        self.installed_apps = sorted(apps.values(), key=lambda x: x["title"])
+
+    def _scan_uwp_apps(self):
+        """UWP/Store apps via PowerShell Get-StartApps (cached to disk)."""
+        try:
+            if os.path.exists(_START_APPS_CACHE):
+                age = time.time() - os.path.getmtime(_START_APPS_CACHE)
+                if age < _CACHE_TTL:
+                    with open(_START_APPS_CACHE) as f:
+                        data = json.load(f)
+                    self.uwp_apps = data
+                    return
+            out = subprocess.run(
+                ["powershell", "-NoProfile", "-Command",
+                 "Get-StartApps | ConvertTo-Json -Compress"],
+                capture_output=True, text=True, timeout=20,
+            )
+            entries = json.loads(out.stdout) if out.stdout else []
+            if isinstance(entries, dict):
+                entries = [entries]
+            self.uwp_apps = [
+                {
+                    "id": f"uwp_{e.get('AppID', '')[:24]}",
+                    "title": e.get("Name", ""),
+                    "type": "app", "sub": "App",
+                    "path": "", "command": f"explorer.exe shell:appsFolder\\{e.get('AppID', '')}",
+                    "target": f"shell:appsFolder\\{e.get('AppID', '')}",
+                    "keywords": [e.get("Name", "").lower()],
+                    "uwp": True,
+                }
+                for e in entries
+                if e.get("Name") and "monitor" not in e.get("AppID", "").lower()
+            ]
+            with open(_START_APPS_CACHE, "w") as f:
+                json.dump(self.uwp_apps, f)
+        except Exception as e:
+            logger.debug(f"UWP scan skipped: {e}")
+            self.uwp_apps = []
+
+    def _scan_recent_files(self):
+        recent = os.path.expandvars(r"%APPDATA%\Microsoft\Windows\Recent")
+        out = []
+        if os.path.isdir(recent):
+            try:
+                for f in sorted(os.listdir(recent), key=lambda x: -os.path.getmtime(os.path.join(recent, x)))[:120]:
+                    if not f.lower().endswith(".lnk"):
+                        continue
+                    name = f[:-4]
+                    p = os.path.join(recent, f)
+                    info = _resolve_lnk(p)
+                    out.append({
+                        "id": f"file_{name}", "title": name, "type": "file",
+                        "sub": "Recent File", "path": p,
+                        "target": (info or {}).get("target", ""),
+                        "command": p, "icon": (info or {}).get("icon", ""),
+                        "keywords": [name.lower()] + name.lower().split(),
+                    })
+            except Exception as e:
+                logger.debug(f"Recent scan skipped: {e}")
+        self.recent_files = out
+
+    def _scan_desktop(self):
+        desktop = os.path.expanduser("~/Desktop")
+        out = []
+        if os.path.isdir(desktop):
+            try:
+                for f in os.listdir(desktop):
+                    if f.startswith(".") or f.lower() == "desktop.ini":
+                        continue
+                    p = os.path.join(desktop, f)
+                    is_dir = os.path.isdir(p)
+                    out.append({
+                        "id": f"desk_{f}", "title": f,
+                        "type": "folder" if is_dir else "file",
+                        "sub": "Folder" if is_dir else "File",
+                        "path": p, "command": p,
+                        "keywords": [f.lower()] + f.lower().split(),
+                    })
+            except Exception:
+                pass
+        self.desktop_items = out
+
+    def _fetch_workspaces(self):
+        try:
+            import requests
+            res = requests.get(f"{self.api_url}/workspaces/",
+                               headers={"X-API-Key": self.api_key}, timeout=2)
+            if res.status_code == 200:
+                data = res.json().get("workspaces") or []
+                self.workspace_items = [
+                    {
+                        "id": f"ws_{w.get('name')}",
+                        "title": f"{str(w.get('name', '')).capitalize()} Workspace",
+                        "type": "workspace", "sub": "Workspace",
+                        "path": "", "command": w.get("name", ""),
+                        "keywords": [str(w.get("name", "")).lower(), "workspace"],
+                    }
+                    for w in data
+                ]
+        except Exception:
+            self.workspace_items = []
+
+    def _assemble(self):
+        self.items = (
+            self.installed_apps + self.uwp_apps + self.system_commands
+            + self.workspace_items + self.recent_files + self.desktop_items
+        )
+
+    # ── Query ─────────────────────────────────────────────────────
+
+    def search(self, query, active_cat="all", limit=30):
+        """Ranked search across the whole index."""
+        q = (query or "").strip().lower()
+        pool = self.items
+        if active_cat != "all":
+            tmap = {"app": ["app"], "settings": ["settings", "action"],
+                    "workspace": ["workspace"], "file": ["file"],
+                    "folder": ["folder"], "ai": ["ai"]}
+            pool = [i for i in pool if i.get("type") in tmap.get(active_cat, [active_cat])]
+
+        if not q:
+            # No query: show frequently used + recent items
+            usage = self.history.usage_map()
+            items = sorted(pool, key=lambda i: -usage.get(i["id"], 0))
+            top = [i for i in items if usage.get(i["id"], 0) > 0]
+            rest = [i for i in items if usage.get(i["id"], 0) == 0]
+            return (top + rest)[:limit]
+
+        usage = self.history.usage_map()
+        scored = []
+        for item in pool:
+            s = self._score_item(item, q)
+            if s > 0:
+                # Frequency boost: +2 per usage, capped
+                s += min(usage.get(item["id"], 0) * 2, 20)
+                scored.append((s, item))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        results = [x[1] for x in scored[:limit]]
+
+        if not results:
+            results = [{
+                "id": "dyn_ai", "title": f"Ask Omega: \u201c{query.strip()}\u201d",
+                "type": "ai", "sub": "Ask AI", "path": "", "command": query.strip(),
+                "keywords": [q],
+            }]
+        return results
+
+    def _score_item(self, item, q):
+        """Tiered scoring: exact > prefix > acronym > word > substring > fuzzy."""
+        title = item["title"].lower()
+        kws = [k.lower() for k in item.get("keywords", [])]
+
+        if title == q:
+            return 130
+        if title.startswith(q):
+            return 100
+        # acronym (vsc -> Visual Studio Code)
+        words = re.split(r"[-_. ]", title)
+        acronym = "".join(w[0] for w in words if w)
+        if acronym == q:
+            return 95
+        if any(k == q for k in kws):
+            return 90
+        if any(k.startswith(q) for k in kws):
+            return 80
+        if f" {q}" in title or f"_{q}" in title or f"-{q}" in title:
+            return 75
+        if q in title:
+            return 60
+        if any(q in k for k in kws):
+            return 45
+        # fuzzy fallback (catches typos like 'firefix')
+        if len(q) >= 3:
+            if fuzz.partial_ratio(q, title) >= 80 or \
+               any(fuzz.partial_ratio(q, k) >= 82 for k in kws):
+                return 30
+        return 0
+
+    def record_launch(self, item_id, title):
+        """Bump usage when a result is opened (feeds frequency ranking)."""
+        self.history.record_usage(item_id, title)
