@@ -14,6 +14,11 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
     EXEMPT_EXTENSIONS = (".html", ".css", ".js", ".png", ".svg", ".ico", ".woff2", ".ttf")
 
     async def dispatch(self, request: Request, call_next):
+        # Never auth CORS preflights — browsers cannot attach custom headers
+        # to OPTIONS probes (breaks the Tauri shell and any cross-origin UI).
+        if request.method == "OPTIONS":
+            return await call_next(request)
+
         # Skip auth for exempt paths and frontend static files
         path = request.url.path
         if (

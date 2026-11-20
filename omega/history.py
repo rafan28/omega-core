@@ -165,6 +165,16 @@ class ActionHistory:
             out.append(d)
         return out
 
+    def get_recent_queries(self, limit=10):
+        """Return list of distinct recent search queries."""
+        conn = sqlite3.connect(self.db_path)
+        rows = conn.execute(
+            "SELECT DISTINCT query FROM action_history WHERE query IS NOT NULL AND trim(query) != '' ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        conn.close()
+        return [r[0] for r in rows if r[0]]
+
     def get_entry(self, entry_id):
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row

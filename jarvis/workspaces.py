@@ -4,6 +4,7 @@ from jarvis.memory import Memory
 from jarvis.actions import (
     open_application, get_open_windows, action_logger
 )
+from jarvis.config import get
 
 # Map common app names to their executables
 APP_EXECUTABLES = {
@@ -191,3 +192,93 @@ class WorkspaceManager:
             return {"success": False, "error": f"Workspace '{name}' not found."}
         self.memory.delete_workspace(name)
         return {"success": True, "workspace": name, "message": "Workspace deleted."}
+
+    def restore_workspace(self, name, delay=1.5):
+        """
+        Restore a workspace from its latest snapshot if available;
+        otherwise fallback to launching the configured workspace.
+        """
+        snapshot = self.memory.get_latest_snapshot(name)
+        if snapshot and snapshot.get("snapshot_data", {}).get("windows"):
+            res = self.restore_from_snapshot(name, delay=delay)
+            res.setdefault("action", "restored")
+            res.setdefault("message", f"Restored workspace '{name}' ({res.get('restored', 0)} windows)")
+            return res
+        res = self.launch_workspace(name, delay_between_apps=delay)
+        res.setdefault("action", "launched")
+        res.setdefault("message", f"Launched workspace '{name}' ({res.get('apps_launched', 0)} apps)")
+        return res
+
+    def activate_productivity_mode(self, mode_name, delay=1.5):
+        """
+        Activate a configurable productivity mode (e.g. Study Mode or Gaming Mode).
+        Reuses WorkspaceManager, respects snapshots if saved, and logs focus session.
+        """
+        clean_mode = mode_name.strip().lower()
+        modes_config = get("productivity_modes", {}) or {}
+        cfg = modes_config.get(clean_mode, {})
+
+        # Default fallback configurations if not explicitly set in config
+        default_configs = {
+            "study": {
+                "workspace": "study",
+                "default_apps": ["Notepad", "Chrome"],
+                "focus_session_minutes": 25,
+                "restore_snapshot": True,
+            },
+            "gaming": {
+                "workspace": "gaming",
+                "default_apps": ["Steam", "Discord"],
+                "restore_snapshot": True,
+            },
+        }
+
+        mode_def = default_configs.get(clean_mode, {
+            "workspace": clean_mode,
+            "default_apps": [],
+            "restore_snapshot": True,
+        })
+
+        ws_name = cfg.get("workspace") or mode_def.get("workspace", clean_mode)
+        default_apps = cfg.get("default_apps") or mode_def.get("default_apps", [])
+        should_restore = cfg.get("restore_snapshot", mode_def.get("restore_snapshot", True))
+        focus_mins = cfg.get("focus_session_minutes", mode_def.get("focus_session_minutes"))
+
+        # Ensure workspace exists; create if not
+        ws = self.memory.get_workspace(ws_name)
+        if not ws:
+            self.create_workspace(
+                ws_name,
+                description=f"{clean_mode.capitalize()} Mode Workspace",
+                apps=default_apps,
+            )
+
+        # Check for saved snapshot
+        has_snapshot = False
+        if should_restore:
+            snap = self.memory.get_latest_snapshot(ws_name)
+            if snap and snap.get("snapshot_data", {}).get("windows"):
+                has_snapshot = True
+
+        if has_snapshot:
+            res = self.restore_from_snapshot(ws_name, delay=delay)
+            res["action"] = "restored"
+            res["message"] = (
+                f"Activated {clean_mode.capitalize()} Mode: restored {res.get('restored', 0)} windows "
+                f"from '{ws_name}' snapshot"
+            )
+        else:
+            res = self.launch_workspace(ws_name, delay_between_apps=delay)
+            res["action"] = "launched"
+            res["message"] = (
+                f"Activated {clean_mode.capitalize()} Mode: launched {res.get('apps_launched', 0)} apps "
+                f"in '{ws_name}'"
+            )
+
+        if focus_mins:
+            action_logger.info(f"Focus session enabled: {focus_mins} minutes for {clean_mode} mode")
+            res["focus_session_minutes"] = focus_mins
+            res["message"] += f" ({focus_mins}-min focus session active)"
+
+        res["mode"] = clean_mode
+        return res

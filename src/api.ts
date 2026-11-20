@@ -1,10 +1,10 @@
-import type { SearchItem, LaunchResult, PlanResponse, ExecuteResponse } from "./types";
+import type { SearchItem, LaunchResult, PlanResponse, ExecuteResponse, WebSuggestion } from "./types";
 
 const BASE = "http://127.0.0.1:8000";
-let apiKey = "";
+let apiKey = "jarvis-dev-key-change-in-production";
 
 export function setApiKey(key: string) {
-  apiKey = key;
+  if (key) apiKey = key;
 }
 
 function headers(): Record<string, string> {
@@ -34,24 +34,75 @@ export async function health(): Promise<boolean> {
   }
 }
 
-export async function routeQuery(text: string): Promise<string> {
+export async function warmBackend(): Promise<void> {
+  try {
+    fetch(`${BASE}/health`, { signal: AbortSignal.timeout(1500) }).catch(() => {});
+    fetch(`${BASE}/omega/router`, {
+      method: "POST",
+      headers: headers(),
+      body: JSON.stringify({ text: "a" }),
+      signal: AbortSignal.timeout(1500),
+    }).catch(() => {});
+    fetch(`${BASE}/omega/search?q=a&cat=all`, {
+      headers: headers(),
+      signal: AbortSignal.timeout(2000),
+    }).catch(() => {});
+  } catch {
+    /* ignore background warming errors */
+  }
+}
+
+export async function routeQuery(text: string, signal?: AbortSignal): Promise<string> {
   const r = await fetch(`${BASE}/omega/router`, {
     method: "POST",
     headers: headers(),
     body: JSON.stringify({ text }),
-    signal: AbortSignal.timeout(3000),
+    signal: signal ?? AbortSignal.timeout(3000),
   });
   const data = await handle<{ mode: string }>(r);
   return data.mode;
 }
 
-export async function search(q: string, cat = "all"): Promise<SearchItem[]> {
+export async function search(q: string, cat = "all", signal?: AbortSignal): Promise<SearchItem[]> {
   const r = await fetch(
     `${BASE}/omega/search?q=${encodeURIComponent(q)}&cat=${encodeURIComponent(cat)}`,
-    { headers: headers(), signal: AbortSignal.timeout(5000) },
+    { headers: headers(), signal: signal ?? AbortSignal.timeout(5000) },
   );
   const data = await handle<{ results: SearchItem[] }>(r);
   return data.results;
+}
+
+export async function fetchSuggestions(q: string, limit = 6, signal?: AbortSignal): Promise<WebSuggestion[]> {
+  try {
+    const r = await fetch(
+      `${BASE}/omega/suggestions?q=${encodeURIComponent(q)}&limit=${limit}`,
+      { headers: headers(), signal: signal ?? AbortSignal.timeout(3000) },
+    );
+    if (!r.ok) return [];
+    const data = await r.json();
+    if (!Array.isArray(data.suggestions)) return [];
+    return data.suggestions.map((item: any) => {
+      if (typeof item === "string") {
+        return { type: "search", title: item, query: item };
+      }
+      return {
+        type: item.type ?? "search",
+        title: item.title ?? item.query ?? "",
+        url: item.url,
+        domain: item.domain,
+        query: item.query ?? item.title ?? "",
+        sub: item.sub,
+        is_strong_match: Boolean(item.is_strong_match),
+        visit_count: item.visit_count,
+        path: item.path,
+        command: item.command,
+        target: item.target,
+        id: item.id,
+      };
+    });
+  } catch {
+    return [];
+  }
 }
 
 export async function launchItem(item: SearchItem): Promise<LaunchResult> {

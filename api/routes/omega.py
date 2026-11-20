@@ -16,6 +16,9 @@ from typing import Optional, List, Dict, Any
 from api.dependencies import get_context_builder
 from omega.service import get_omega_service
 from omega.router import route
+from jarvis.logger import setup_logger
+
+logger = setup_logger("api.routes.omega")
 
 router = APIRouter()
 
@@ -59,6 +62,27 @@ async def search(q: str = "", cat: str = "all", request: Request = None):
         return {"query": q, "results": results, "total": len(results)}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Search failed: {e}")
+
+
+@router.get("/suggestions")
+async def get_suggestions(q: str = "", limit: int = 6, request: Request = None):
+    """
+    Real-time autocomplete suggestions for Web Search & Omnibox.
+    Dispatches to UnifiedWebSuggestionProvider (browser history + bookmarks + apps + Google suggestions).
+    Returns empty list when query is empty.
+    """
+    clean_q = q.strip()
+    if not clean_q:
+        return {"query": q, "suggestions": []}
+
+    try:
+        from omega.search.suggestions import get_default_suggestion_provider
+        provider = get_default_suggestion_provider()
+        results = provider.get_suggestions(clean_q, limit=limit)
+        return {"query": q, "suggestions": results}
+    except Exception as e:
+        logger.warning(f"Suggestion retrieval failed: {e}")
+        return {"query": q, "suggestions": []}
 
 
 @router.post("/router")

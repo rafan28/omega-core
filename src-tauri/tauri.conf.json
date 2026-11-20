@@ -18,7 +18,7 @@
       "id": "omega-tray",
       "iconPath": "icons/icon.png",
       "iconAsTemplate": false,
-      "tooltip": "Omega — press Alt+Space"
+      "tooltip": "Omega"
     }
   },
   "bundle": {

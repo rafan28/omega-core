@@ -1,14 +1,31 @@
+export type InteractionMode = "launcher" | "web" | "ai";
+
 export type Mode = "search" | "action" | "ai" | "memory";
 
 export interface SearchItem {
   id: string;
   title: string;
-  type: "app" | "file" | "folder" | "settings" | "action" | "workspace" | "ai";
+  type: "app" | "file" | "folder" | "settings" | "action" | "workspace" | "ai" | "history";
   sub: string;
   path?: string;
   target?: string;
   command?: string;
   uwp?: boolean;
+}
+
+export interface WebSuggestion {
+  type: "history" | "search" | "bookmark" | "app" | "url";
+  title: string;
+  url?: string;
+  domain?: string;
+  query: string;
+  sub?: string;
+  is_strong_match?: boolean;
+  visit_count?: number;
+  path?: string;
+  command?: string;
+  target?: string;
+  id?: string;
 }
 
 export interface PlanStep {
@@ -55,4 +72,12 @@ export interface ExecuteResponse {
   say?: string;
   outcomes?: PlanOutcome[];
   success?: boolean;
+}
+
+export interface HotkeyConfig {
+  hotkey: string;
+  hotkey_fallback: string;
+  hotkey_web?: string;
+  hotkey_web_fallback?: string;
+  double_press_ms: number;
 }

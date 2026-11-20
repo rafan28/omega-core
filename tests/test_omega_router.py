@@ -18,6 +18,8 @@ class TestRouter:
         assert route("mute my computer") == Mode.ACTION
         assert route("take a screenshot") == Mode.ACTION
         assert route("create a folder called Projects") == Mode.ACTION
+        assert route("activate study mode") == Mode.ACTION
+        assert route("gaming mode") == Mode.ACTION
 
     def test_memory_questions(self):
         assert route("what was I working on yesterday?") == Mode.MEMORY

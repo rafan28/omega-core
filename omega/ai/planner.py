@@ -188,6 +188,36 @@ def _try_deterministic(text):
                                               args={"path": folder},
                                               describe=f"Open {fname}")])
 
+    # Productivity modes: Study Mode, Gaming Mode
+    m = re.fullmatch(r"(?:activate|start|open|enable)?\s*(study|gaming|focus)\s*mode", t)
+    if m:
+        mode_name = m.group(1).lower()
+        if mode_name == "focus":
+            mode_name = "study"
+        return ActionPlan(
+            intent="productivity_mode",
+            say=f"Activating {mode_name.capitalize()} Mode",
+            steps=[PlanStep(
+                tool="open_application",
+                args={"app_name": f"__mode__:{mode_name}"},
+                describe=f"Activate {mode_name.capitalize()} Mode",
+            )]
+        )
+
+    # Restore workspace
+    m = re.fullmatch(r"restore(?: my)? (\w[\w -]*) workspace", t)
+    if m:
+        ws_name = m.group(1).strip()
+        return ActionPlan(
+            intent="restore_workspace",
+            say=f"Restoring {ws_name} workspace",
+            steps=[PlanStep(
+                tool="open_application",
+                args={"app_name": f"__restore__:{ws_name}"},
+                describe=f"Restore {ws_name} workspace",
+            )]
+        )
+
     # Workspace launch
     m = re.fullmatch(r"(?:launch|open|start)(?: my)? (\w[\w -]*) workspace", t)
     if m:
@@ -196,6 +226,21 @@ def _try_deterministic(text):
                           steps=[PlanStep(tool="open_application",
                                           args={"app_name": f"__workspace__:{m.group(1).strip()}"},
                                           describe="Launch workspace")])
+
+    # Close application (e.g. "close spotify")
+    m = re.fullmatch(r"close (?:the )?([a-zA-Z0-9_\-\. ]+)", t)
+    if m:
+        app_name = m.group(1).strip()
+        if app_name not in ("window", "all", "all windows", "all apps"):
+            return ActionPlan(
+                intent="close_app",
+                say=f"Closing {app_name}",
+                steps=[PlanStep(
+                    tool="close_application",
+                    args={"app_name": app_name},
+                    describe=f"Close {app_name}",
+                )]
+            )
 
     # Multi-app open: "open vscode and terminal and spotify"
     m = re.fullmatch(r"open (.+)", t)
@@ -333,25 +378,29 @@ def execute_plan(plan: ActionPlan, history=None, query="",
     outcomes = []
     all_ok = True
     for step in plan.steps:
-        # Workspace steps are dispatched via the workspace manager
+        # Workspace, productivity mode, and restore steps are dispatched via the workspace manager
         args = dict(step.args)
-        if step.tool == "open_application" and \
-                str(args.get("app_name", "")).startswith("__workspace__:"):
-            ws_name = args["app_name"].split(":", 1)[1]
+        raw_app = str(args.get("app_name", ""))
+        if step.tool == "open_application" and raw_app.startswith(("__workspace__:", "__mode__:", "__restore__:")):
             if workspace_launcher:
-                res = workspace_launcher(ws_name)
+                res = workspace_launcher(raw_app)
                 res.setdefault("reversible", False)
-                res["tool"] = "launch_workspace"
+                tool_label = (
+                    "activate_productivity_mode" if raw_app.startswith("__mode__:")
+                    else "restore_workspace" if raw_app.startswith("__restore__:")
+                    else "launch_workspace"
+                )
+                res["tool"] = tool_label
                 outcomes.append(PlanOutcome(
-                    tool="launch_workspace", args={"name": ws_name},
+                    tool=tool_label, args={"target": raw_app},
                     status="executed" if res.get("success") else "failed",
-                    message=res.get("message", ""),
+                    message=res.get("message", res.get("error", "")),
                     verification=res.get("verification", {}),
                     reversible=False))
                 if not res.get("success"):
                     all_ok = False
                 continue
-            res = {"success": False, "error": f"Workspace '{ws_name}' not found"}
+            res = {"success": False, "error": f"Workspace target '{raw_app}' not handled"}
 
         res = execute_tool(step.tool, args, history=history, query=query,
                            intent=plan.intent)

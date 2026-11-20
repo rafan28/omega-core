@@ -73,17 +73,30 @@ class OmegaService:
         """
         plan = build_plan(text)
 
-        def _ws(name):
+        def _ws(target):
             if workspace_launcher:
-                return workspace_launcher(name)
+                return workspace_launcher(target)
             # Fallback: use the WorkspaceManager directly
             try:
                 from jarvis.workspaces import WorkspaceManager
-                res = WorkspaceManager().launch_workspace(name)
-                n = res.get("apps_launched", 0)
-                res.setdefault("message",
-                               f"Launched workspace '{name}' ({n} apps)")
-                return res
+                wm = WorkspaceManager()
+                if target.startswith("__mode__:"):
+                    mode_name = target.split(":", 1)[1]
+                    return wm.activate_productivity_mode(mode_name)
+                elif target.startswith("__restore__:"):
+                    ws_name = target.split(":", 1)[1]
+                    return wm.restore_workspace(ws_name)
+                elif target.startswith("__workspace__:"):
+                    ws_name = target.split(":", 1)[1]
+                    res = wm.launch_workspace(ws_name)
+                    n = res.get("apps_launched", 0)
+                    res.setdefault("message", f"Launched workspace '{ws_name}' ({n} apps)")
+                    return res
+                else:
+                    res = wm.launch_workspace(target)
+                    n = res.get("apps_launched", 0)
+                    res.setdefault("message", f"Launched workspace '{target}' ({n} apps)")
+                    return res
             except Exception as e:
                 return {"success": False, "error": str(e)}
 
@@ -162,6 +175,9 @@ class OmegaService:
             return {"kind": "done", "success": res.get("success", False),
                     "message": title if res.get("success") else res.get("error", "")}
 
+        if itype == "history":
+            return {"kind": "done", "success": True, "message": f"Search: {command or title}", "query": command or title}
+
         if itype == "settings":
             import os as _os
             try:
@@ -185,11 +201,32 @@ class OmegaService:
                 except Exception as e:
                     msg = str(e)
                 return {"kind": "info", "success": True, "message": msg}
-            if "LockWorkStation" in command:
+            if "LockWorkStation" in command or command == "lock":
                 try:
                     import ctypes
                     ctypes.windll.user32.LockWorkStation()
                     return {"kind": "done", "success": True, "message": "Workstation locked"}
+                except Exception as e:
+                    return {"kind": "done", "success": False, "message": str(e)}
+            if command == "shutdown":
+                try:
+                    import subprocess
+                    subprocess.Popen(["shutdown", "/s", "/t", "60"])
+                    return {"kind": "done", "success": True, "message": "System shutdown scheduled in 60s (run 'shutdown /a' to abort)"}
+                except Exception as e:
+                    return {"kind": "done", "success": False, "message": str(e)}
+            if command == "restart":
+                try:
+                    import subprocess
+                    subprocess.Popen(["shutdown", "/r", "/t", "60"])
+                    return {"kind": "done", "success": True, "message": "System restart scheduled in 60s (run 'shutdown /a' to abort)"}
+                except Exception as e:
+                    return {"kind": "done", "success": False, "message": str(e)}
+            if command == "sleep":
+                try:
+                    import os as _os
+                    _os.system("rundll32.exe powrprof.dll,SetSuspendState 0,1,0")
+                    return {"kind": "done", "success": True, "message": "Entering sleep mode"}
                 except Exception as e:
                     return {"kind": "done", "success": False, "message": str(e)}
             return {"kind": "done", "success": False,

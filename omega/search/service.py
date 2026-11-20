@@ -19,6 +19,8 @@ from rapidfuzz import fuzz
 from jarvis.logger import setup_logger
 from omega.history import ActionHistory
 
+logger = setup_logger("omega.search")
+
 # NOTE: comtypes / COM is imported lazily inside _resolve_lnk(). Importing
 # it at module scope initializes COM in the loading thread and is known to
 # hang interpreter shutdown under pytest.
@@ -60,8 +62,30 @@ class SearchService:
         self.system_commands = []
         self.recent_files = []
         self.workspace_items = []
+        self.uwp_apps = []
+        self.desktop_items = []
+        self.user_dir_items = []
         self._init_builtins()
-        # First index build happens in background thread (see scan_all)
+        self.installed_apps = list(self.built_in_apps)
+
+        # Quick synchronous initial assembly (instant, <5ms)
+        try:
+            if os.path.exists(_START_APPS_CACHE):
+                with open(_START_APPS_CACHE) as f:
+                    self.uwp_apps = json.load(f)
+        except Exception:
+            pass
+
+        try:
+            self._scan_recent_files()
+            self._scan_desktop()
+            self._scan_user_directories()
+        except Exception:
+            pass
+
+        self._assemble()
+
+        # Background thread refreshes the full index (Start Menu + UWP)
         import threading
         self._t = threading.Thread(target=self.scan_all, daemon=True,
                                    name="omega-search-index")
@@ -130,7 +154,16 @@ class SearchService:
              "keywords": ["diagnostics", "cpu", "ram", "performance"]},
             {"id": "cmd_lock", "title": "Lock Workstation", "type": "action",
              "sub": "Security", "command": "rundll32.exe user32.dll,LockWorkStation",
-             "path": "", "keywords": ["lock", "screen", "log off"]},
+             "path": "", "keywords": ["lock", "lock workstation", "screen", "log off"]},
+            {"id": "cmd_shutdown", "title": "Shutdown Computer", "type": "action",
+             "sub": "System Power", "command": "shutdown", "path": "",
+             "keywords": ["shutdown", "turn off", "power off", "shut down", "power"]},
+            {"id": "cmd_restart", "title": "Restart Computer", "type": "action",
+             "sub": "System Power", "command": "restart", "path": "",
+             "keywords": ["restart", "reboot"]},
+            {"id": "cmd_sleep", "title": "Sleep / Suspend", "type": "action",
+             "sub": "System Power", "command": "sleep", "path": "",
+             "keywords": ["sleep", "suspend", "standby"]},
             # AI starters
             {"id": "ai_sum", "title": "Summarize my work today", "type": "ai",
              "sub": "Ask Omega", "command": "Summarize my work today", "path": "",
@@ -147,11 +180,12 @@ class SearchService:
     # ── Index build ───────────────────────────────────────────────
 
     def scan_all(self):
-        """Full index build: Start Menu, UWP apps, recent files, workspaces."""
+        """Full index build: Start Menu, UWP apps, recent files, workspaces, user docs."""
         self._scan_start_menu()
         self._scan_uwp_apps()
         self._scan_recent_files()
         self._scan_desktop()
+        self._scan_user_directories()
         self._fetch_workspaces()
         self._assemble()
         logger.info(f"Search index built: {len(self.items)} items")
@@ -288,6 +322,46 @@ class SearchService:
                 pass
         self.desktop_items = out
 
+    def _scan_user_directories(self):
+        """Index user Documents, Downloads, and current workspace folders/files."""
+        dirs_to_scan = [
+            os.path.expanduser("~/Documents"),
+            os.path.expanduser("~/Downloads"),
+            os.getcwd(),
+        ]
+        skip_names = {
+            "node_modules", ".git", "__pycache__", "target", "venv", ".venv",
+            "dist", ".gemini", "desktop.ini", "$recycle.bin",
+        }
+        out = []
+        for d in dirs_to_scan:
+            if not os.path.isdir(d):
+                continue
+            try:
+                for entry in os.scandir(d):
+                    name = entry.name
+                    if name.startswith(".") or name.lower() in skip_names:
+                        continue
+                    try:
+                        is_dir = entry.is_dir(follow_symlinks=False)
+                        p = entry.path
+                        nl = name.lower()
+                        out.append({
+                            "id": f"usr_{'dir' if is_dir else 'file'}_{nl.replace(' ', '_')[:32]}",
+                            "title": name,
+                            "type": "folder" if is_dir else "file",
+                            "sub": "Folder" if is_dir else "Document",
+                            "path": p,
+                            "target": p,
+                            "command": p,
+                            "keywords": [nl] + nl.replace("_", " ").replace("-", " ").split(),
+                        })
+                    except Exception:
+                        continue
+            except Exception as e:
+                logger.debug(f"Scan user directory skipped ({d}): {e}")
+        self.user_dir_items = out
+
     def _fetch_workspaces(self):
         try:
             import requests
@@ -312,6 +386,7 @@ class SearchService:
         self.items = (
             self.installed_apps + self.uwp_apps + self.system_commands
             + self.workspace_items + self.recent_files + self.desktop_items
+            + self.user_dir_items
         )
 
     # ── Query ─────────────────────────────────────────────────────
@@ -327,15 +402,49 @@ class SearchService:
             pool = [i for i in pool if i.get("type") in tmap.get(active_cat, [active_cat])]
 
         if not q:
-            # No query: show frequently used + recent items
+            # No query: show recent searches + frequently used items + recent files
+            recent_items = []
+            try:
+                recent_queries = self.history.get_recent_queries(limit=4)
+                for rq in recent_queries:
+                    recent_items.append({
+                        "id": f"hist_{rq}",
+                        "title": rq,
+                        "type": "history",
+                        "sub": "Recent Search",
+                        "command": rq,
+                        "keywords": [rq.lower()],
+                    })
+            except Exception:
+                pass
+
             usage = self.history.usage_map()
             items = sorted(pool, key=lambda i: -usage.get(i["id"], 0))
             top = [i for i in items if usage.get(i["id"], 0) > 0]
             rest = [i for i in items if usage.get(i["id"], 0) == 0]
-            return (top + rest)[:limit]
+            return (recent_items + top + rest)[:limit]
 
         usage = self.history.usage_map()
         scored = []
+
+        # Check if query matches any previous search in history
+        try:
+            for rq in self.history.get_recent_queries(limit=10):
+                if q in rq.lower():
+                    scored.append((
+                        110,
+                        {
+                            "id": f"hist_{rq}",
+                            "title": rq,
+                            "type": "history",
+                            "sub": "Recent Search",
+                            "command": rq,
+                            "keywords": [rq.lower()],
+                        },
+                    ))
+        except Exception:
+            pass
+
         for item in pool:
             s = self._score_item(item, q)
             if s > 0:
@@ -344,13 +453,6 @@ class SearchService:
                 scored.append((s, item))
         scored.sort(key=lambda x: x[0], reverse=True)
         results = [x[1] for x in scored[:limit]]
-
-        if not results:
-            results = [{
-                "id": "dyn_ai", "title": f"Ask Omega: \u201c{query.strip()}\u201d",
-                "type": "ai", "sub": "Ask AI", "path": "", "command": query.strip(),
-                "keywords": [q],
-            }]
         return results
 
     def _score_item(self, item, q):
@@ -379,8 +481,8 @@ class SearchService:
             return 45
         # fuzzy fallback (catches typos like 'firefix')
         if len(q) >= 3:
-            if fuzz.partial_ratio(q, title) >= 80 or \
-               any(fuzz.partial_ratio(q, k) >= 82 for k in kws):
+            if fuzz.ratio(q, title) >= 75 or \
+               any(len(k) >= max(3, len(q) - 2) and fuzz.ratio(q, k) >= 78 for k in kws):
                 return 30
         return 0
 

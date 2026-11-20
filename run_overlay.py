@@ -1,6 +1,5 @@
 """
-Jarvis Core — Overlay Entry Point.
-
+Jarvis Core — Overlay Entry Poi
 Starts the Ctrl+Space hotkey overlay UI.
 Requires the FastAPI server to be running on localhost:8000.
 """

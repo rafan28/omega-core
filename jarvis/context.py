@@ -76,6 +76,13 @@ class ContextBuilder:
         if today_ctx:
             parts.append(today_ctx)
 
+        # Include recent activity entries for work/tasks/summary questions
+        q_lower = (user_query or "").lower()
+        if any(w in q_lower for w in ("today", "recent", "task", "work", "summarize", "yesterday", "coding", "activity")):
+            recent = self.get_recent_context(hours=24)
+            if recent:
+                parts.append(recent)
+
         project_ctx = self.project_manager.get_current_project_context()
         if project_ctx:
             parts.append(project_ctx)

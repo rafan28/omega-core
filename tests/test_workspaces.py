@@ -209,6 +209,42 @@ class TestWorkspaceManager:
         assert result["success"] is False
         assert "not found" in result["error"]
 
+    @patch("jarvis.workspaces.open_application")
+    @patch("jarvis.workspaces.time")
+    def test_activate_study_mode(self, mock_time, mock_open):
+        """Activating study mode should create workspace if needed and launch/restore."""
+        self.mock_memory.get_workspace.return_value = None
+        self.mock_memory.create_workspace.return_value = True
+        self.mock_memory.get_latest_snapshot.return_value = None
+        self.mock_memory.get_workspace.side_effect = [None, {"name": "study"}]
+        self.mock_memory.get_workspace_apps.return_value = [
+            {"app_name": "Notepad", "executable_path": "notepad"},
+            {"app_name": "Chrome", "executable_path": "chrome"},
+        ]
+        mock_open.return_value = {"success": True}
+
+        result = self.manager.activate_productivity_mode("study", delay=0.01)
+        assert result["success"] is True
+        assert result["mode"] == "study"
+        assert result["action"] == "launched"
+        assert result["focus_session_minutes"] == 25
+
+    @patch("jarvis.workspaces.open_application")
+    @patch("jarvis.workspaces.time")
+    def test_restore_workspace_with_snapshot(self, mock_time, mock_open):
+        """restore_workspace should restore snapshot if one exists."""
+        self.mock_memory.get_latest_snapshot.return_value = {
+            "workspace_name": "coding",
+            "snapshot_data": {
+                "windows": [{"app": "Code", "title": "file.py", "exe": "code.exe"}]
+            }
+        }
+        mock_open.return_value = {"success": True}
+
+        result = self.manager.restore_workspace("coding", delay=0.01)
+        assert result["success"] is True
+        assert result["action"] == "restored"
+
 
 class TestAppExecutables:
     """Tests for the APP_EXECUTABLES mapping."""

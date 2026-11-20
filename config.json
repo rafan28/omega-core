@@ -12,5 +12,23 @@
     "api_key": "jarvis-dev-key-change-in-production",
     "requests_per_minute": 60,
     "memory_retention_days": 30,
-    "auto_cleanup": true
+    "auto_cleanup": true,
+    "hotkey": "Ctrl+Space",
+    "hotkey_fallback": "Ctrl+Alt+Space",
+    "hotkey_web": "Ctrl+Shift+Space",
+    "hotkey_web_fallback": "Ctrl+Shift+Alt+Space",
+    "double_press_ms": 300,
+    "productivity_modes": {
+        "study": {
+            "workspace": "study",
+            "default_apps": ["Notepad", "Chrome"],
+            "focus_session_minutes": 25,
+            "restore_snapshot": true
+        },
+        "gaming": {
+            "workspace": "gaming",
+            "default_apps": ["Steam", "Discord"],
+            "restore_snapshot": true
+        }
+    }
 }

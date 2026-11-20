@@ -114,10 +114,11 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["*"],
 )
 app.add_middleware(APIKeyMiddleware)
 app.add_middleware(RequestLoggingMiddleware)
-app.add_middleware(RateLimiterMiddleware, requests_per_minute=60)
+app.add_middleware(RateLimiterMiddleware, requests_per_minute=300)
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: FastAPIRequest, exc: Exception):

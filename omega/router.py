@@ -34,9 +34,9 @@ _MEMORY_HINTS = ("yesterday", "last week", "earlier", "this morning",
 
 # Action phrasings -> ACTION
 _ACTION_VERBS = (
-    "open ", "close ", "launch ", "start ", "kill ", "quit ", "focus ",
+    "open ", "close ", "launch ", "start ", "activate ", "enable ", "kill ", "quit ", "focus ",
     "switch to", "minimize ", "maximize ", "restore ", "move ", "resize ",
-    "snap ", "create ", "rename ", "move ", "copy ", "take ", "mute ",
+    "snap ", "create ", "rename ", "copy ", "take ", "mute ",
     "unmute ", "set volume", "press ", "type ", "search files", "find file",
     "go to", "lock ", "screenshot", "run ",
 )
@@ -67,7 +67,7 @@ def route(text):
     if _URL_RE.match(t) or _PATH_RE.match(t):
         return Mode.SEARCH
 
-    if any(t.startswith(v) or f" {v}" in t for v in _ACTION_VERBS):
+    if any(t.startswith(v) or f" {v}" in t for v in _ACTION_VERBS) or t in ("study mode", "gaming mode", "focus mode"):
         # "what was I working on" contains no action verbs; but
         # "close all apps" does. Action wins over question form.
         return Mode.ACTION

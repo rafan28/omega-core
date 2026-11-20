@@ -63,11 +63,11 @@ class TestScoring:
         results = s.search("termianl")  # typo
         assert results and results[0]["id"] == "app_wt"
 
-    def test_no_results_falls_back_to_ai(self, tmp_path):
+    def test_no_results_returns_empty(self, tmp_path):
         s = _svc(tmp_path)
         self._index(s)
         results = s.search("zzqqxx123")
-        assert results[0]["type"] == "ai"
+        assert results == []
 
     def test_category_filter(self, tmp_path):
         s = _svc(tmp_path)

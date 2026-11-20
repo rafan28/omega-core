@@ -117,6 +117,50 @@ class TestDeterministicPlanning:
         assert plan is not None
         assert plan.intent == "launch_workspace"
 
+    def test_productivity_study_mode(self):
+        plan = _try_deterministic("activate study mode")
+        assert plan is not None
+        assert plan.intent == "productivity_mode"
+        assert plan.steps[0].args["app_name"] == "__mode__:study"
+
+        plan2 = _try_deterministic("study mode")
+        assert plan2 is not None
+        assert plan2.steps[0].args["app_name"] == "__mode__:study"
+
+    def test_productivity_gaming_mode(self):
+        plan = _try_deterministic("activate gaming mode")
+        assert plan is not None
+        assert plan.intent == "productivity_mode"
+        assert plan.steps[0].args["app_name"] == "__mode__:gaming"
+
+        plan2 = _try_deterministic("gaming mode")
+        assert plan2 is not None
+        assert plan2.steps[0].args["app_name"] == "__mode__:gaming"
+
+    def test_restore_workspace(self):
+        plan = _try_deterministic("restore my coding workspace")
+        assert plan is not None
+        assert plan.intent == "restore_workspace"
+        assert plan.steps[0].args["app_name"] == "__restore__:coding"
+
+    def test_close_application(self):
+        plan = _try_deterministic("close spotify")
+        assert plan is not None
+        assert plan.intent == "close_app"
+        assert plan.steps[0].tool == "close_application"
+        assert plan.steps[0].args["app_name"] == "spotify"
+
+    def test_execute_productivity_mode_dispatch(self):
+        from omega.ai.planner import execute_plan
+        plan = _try_deterministic("activate study mode")
+        assert plan is not None
+        mock_launcher = lambda target: {"success": True, "message": f"Ran {target}"}
+        p, outcomes, all_ok = execute_plan(plan, workspace_launcher=mock_launcher)
+        assert all_ok is True
+        assert len(outcomes) == 1
+        assert outcomes[0].status == "executed"
+        assert outcomes[0].args["target"] == "__mode__:study"
+
     def test_question_returns_none(self):
         assert _try_deterministic("what was I working on yesterday?") is None
         assert _try_deterministic("how does photosynthesis work") is None

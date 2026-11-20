@@ -38,14 +38,25 @@ class RateLimiterMiddleware(BaseHTTPMiddleware):
         return False
 
     async def dispatch(self, request: Request, call_next):
+        # Never count or block CORS preflights — they are browser overhead,
+        # not API traffic (the palette fires one per keystroke).
+        if request.method == "OPTIONS":
+            return await call_next(request)
+
         client_ip = request.client.host if request.client else "unknown"
 
         if self._is_rate_limited(client_ip):
-            return JSONResponse(
+            resp = JSONResponse(
                 status_code=429,
                 content={
                     "detail": f"Rate limit exceeded. Max {self.requests_per_minute} requests per minute."
                 }
             )
+            # Attach CORS headers so the browser can read the 429 properly
+            origin = request.headers.get("origin")
+            if origin:
+                resp.headers["Access-Control-Allow-Origin"] = origin
+                resp.headers["Vary"] = "Origin"
+            return resp
 
         return await call_next(request)
