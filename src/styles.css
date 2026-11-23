@@ -456,6 +456,7 @@ body {
   gap: 12px;
   padding: 9px 12px;
   border-radius: var(--radius-item);
+  cursor: pointer;
   transition: background var(--dur-fast) var(--ease-out);
   animation: item-in 180ms var(--ease-out) backwards;
 }
@@ -640,6 +641,17 @@ body {
   background: rgba(99, 102, 241, 0.12);
   padding: 2px 6px;
   border-radius: 4px;
+}
+
+.result-kind--ai {
+  color: #c084fc !important;
+  background: rgba(192, 132, 252, 0.14);
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+.item-ai-icon {
+  color: #c084fc;
 }
 
 .omega-empty-state {

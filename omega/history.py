@@ -30,6 +30,9 @@ class ActionHistory:
         self.db_path = db_path or DB_PATH
         self._queue = queue.Queue()
         self._stop = threading.Event()
+        self._cache_lock = threading.Lock()
+        self._usage_cache = None
+        self._recent_queries_cache = None
         self._init_db()
         self._thread = threading.Thread(target=self._worker, daemon=True,
                                         name="omega-history")
@@ -61,6 +64,8 @@ class ActionHistory:
                 last_used  TEXT
             )
         """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_action_history_query ON action_history (query, id DESC)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_action_history_status ON action_history (status, id DESC)")
         conn.commit()
         conn.close()
 
@@ -106,6 +111,8 @@ class ActionHistory:
         )
         conn.commit()
         conn.close()
+        with self._cache_lock:
+            self._recent_queries_cache = None
 
     def _write_usage(self, payload):
         conn = sqlite3.connect(self.db_path)
@@ -122,6 +129,8 @@ class ActionHistory:
         )
         conn.commit()
         conn.close()
+        with self._cache_lock:
+            self._usage_cache = None
 
     # ── Public API ────────────────────────────────────────────────
 
@@ -166,14 +175,21 @@ class ActionHistory:
         return out
 
     def get_recent_queries(self, limit=10):
-        """Return list of distinct recent search queries."""
+        """Return list of distinct recent search queries (cached in memory)."""
+        with self._cache_lock:
+            if self._recent_queries_cache is not None:
+                return self._recent_queries_cache[:limit]
+
         conn = sqlite3.connect(self.db_path)
         rows = conn.execute(
             "SELECT DISTINCT query FROM action_history WHERE query IS NOT NULL AND trim(query) != '' ORDER BY id DESC LIMIT ?",
-            (limit,),
+            (max(limit, 20),),
         ).fetchall()
         conn.close()
-        return [r[0] for r in rows if r[0]]
+        res = [r[0] for r in rows if r[0]]
+        with self._cache_lock:
+            self._recent_queries_cache = res
+        return res[:limit]
 
     def get_entry(self, entry_id):
         conn = sqlite3.connect(self.db_path)
@@ -200,11 +216,18 @@ class ActionHistory:
     # ── Usage ranking ─────────────────────────────────────────────
 
     def usage_map(self):
-        """key -> count map for ranking boosts."""
+        """key -> count map for ranking boosts (cached in memory)."""
+        with self._cache_lock:
+            if self._usage_cache is not None:
+                return self._usage_cache.copy()
+
         conn = sqlite3.connect(self.db_path)
         rows = conn.execute("SELECT key, count FROM usage_counts").fetchall()
         conn.close()
-        return {k: c for k, c in rows}
+        res = {k: c for k, c in rows}
+        with self._cache_lock:
+            self._usage_cache = res
+        return res.copy()
 
     # ── Undo ──────────────────────────────────────────────────────
 

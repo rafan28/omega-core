@@ -54,17 +54,48 @@ class ContextBuilder:
 
     def get_todays_context(self):
         try:
-            stats = self.memory.get_todays_summary_stats()
             today = datetime.now().strftime("%Y-%m-%d")
-            if not stats or stats.get("total_entries", 0) == 0:
+            entries = self.memory.get_activity_by_date(today)
+            if not entries:
+                recent = self.memory.get_recent_activity(limit=10)
+                if recent:
+                    last_date = recent[0].get("timestamp", "").split("T")[0]
+                    return (
+                        f"No activity recorded yet for today ({today}). "
+                        f"Latest recorded session was on {last_date}."
+                    )
                 return f"No activity logged today ({today}) yet."
-            return (
-                f"Today ({today}): "
-                f"{stats['total_entries']} activity entries, "
-                f"{stats['total_seconds']}s tracked, "
-                f"{stats['unique_apps']} apps, "
-                f"{stats['unique_projects']} projects."
-            )
+
+            # Group and summarize applications and durations
+            app_durations = {}
+            projects = set()
+            for e in entries:
+                app = e.get("app_name", "unknown")
+                dur = e.get("duration_sec", 0)
+                app_durations[app] = app_durations.get(app, 0) + dur
+                p = e.get("project")
+                if p:
+                    projects.add(p)
+
+            top_apps = sorted(app_durations.items(), key=lambda x: -x[1])[:6]
+            app_summary = ", ".join(f"{app} ({round(dur/60, 1)} min)" for app, dur in top_apps if dur > 0)
+
+            lines = [
+                f"Activity Records for Today ({today}):",
+                f"- Recorded entries: {len(entries)}",
+                f"- Main applications: {app_summary or 'None tracked'}",
+            ]
+            if projects:
+                lines.append(f"- Active projects: {', '.join(projects)}")
+
+            lines.append("- Recent activity sequence:")
+            for e in entries[-10:]:
+                title = e.get("window_title", "")
+                app = e.get("app_name", "app")
+                if title:
+                    lines.append(f"  * {app}: {title[:80]}")
+
+            return "\n".join(lines)
         except Exception as e:
             print(f"[Context] Today's stats failed: {e}")
             return None

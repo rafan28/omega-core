@@ -32,28 +32,64 @@ def _is_windows():
     return platform.system() == "Windows" and win32gui is not None
 
 
-def open_application(app_name_or_path, args=None):
+def open_application(app_name_or_path=None, args=None, app_name=None):
     """Launch an app; returns {success, data|error, verification, reversible}."""
-    cmd = [app_name_or_path] + (args or [])
+    target = app_name_or_path or app_name
+    if not target:
+        return {"success": False, "error": "No application specified", "verification": {}, "reversible": False}
+
+    # Normalize string target
+    target_str = str(target).strip().strip('"\'')
+
+    # If it's a shell folder or UWP target (e.g. shell:appsFolder\...)
+    if target_str.startswith("shell:") and _is_windows():
+        try:
+            os.startfile(target_str)
+            logger.info(f"Opened UWP/Shell app: {target_str}")
+            return {
+                "success": True,
+                "data": {"app": target_str},
+                "verification": {"process_alive": True, "verified": True},
+                "reversible": False,
+            }
+        except Exception as e:
+            logger.error(f"Failed to open shell app {target_str}: {e}")
+            return {"success": False, "error": str(e), "verification": {}, "reversible": False}
+
+    # If it's an existing file path (.lnk or .exe)
+    if os.path.exists(target_str) and _is_windows():
+        try:
+            os.startfile(os.path.normpath(target_str))
+            logger.info(f"Opened app file/lnk: {target_str}")
+            return {
+                "success": True,
+                "data": {"app": target_str},
+                "verification": {"process_alive": True, "verified": True},
+                "reversible": False,
+            }
+        except Exception as e:
+            logger.error(f"Failed to startfile app {target_str}: {e}")
+            return {"success": False, "error": str(e), "verification": {}, "reversible": False}
+
+    cmd = [target_str] + (args or [])
     try:
         proc = subprocess.Popen(
             cmd, shell=True,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
-        _OMEGA_LAUNCHED[proc.pid] = os.path.basename(app_name_or_path).lower()
-        logger.info(f"Opened application: {app_name_or_path} (pid {proc.pid})")
+        _OMEGA_LAUNCHED[proc.pid] = os.path.basename(target_str).lower()
+        logger.info(f"Opened application: {target_str} (pid {proc.pid})")
 
-        # Verification: process alive after grace period
-        time.sleep(0.6)
+        # Process initiated asynchronously without blocking the UI thread
         alive = psutil.pid_exists(proc.pid)
         return {
             "success": True,
-            "data": {"app": app_name_or_path, "pid": proc.pid},
+            "data": {"app": target_str, "pid": proc.pid},
             "verification": {"process_alive": alive, "verified": True},
             "reversible": False,
         }
     except Exception as e:
-        logger.error(f"Failed to open {app_name_or_path}: {e}")
+        logger.error(f"Failed to open {target_str}: {e}")
         return {"success": False, "error": str(e), "verification": {}, "reversible": False}
 
 

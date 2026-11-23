@@ -25,6 +25,9 @@ class SuggestionProvider(ABC):
         pass
 
 
+import threading
+import time
+
 class GoogleSuggestionProvider:
     """Retrieves real-time query suggestions from Google's complete service."""
 
@@ -40,41 +43,89 @@ class GoogleSuggestionProvider:
             ),
             "Accept": "application/json",
         }
+        self._lock = threading.Lock()
+        self._cache: Dict[str, tuple[float, List[str]]] = {}
+        self._client: Optional[httpx.Client] = None
+        self._init_client()
+
+    def _init_client(self):
+        try:
+            self._client = httpx.Client(
+                timeout=self.timeout_sec,
+                follow_redirects=True,
+                limits=httpx.Limits(max_keepalive_connections=5, max_connections=10, keepalive_expiry=60.0),
+                headers=self.headers,
+            )
+        except Exception as e:
+            logger.debug(f"Failed to initialize pooled httpx client: {e}")
+            self._client = None
 
     def get_suggestions(self, query: str, limit: int = 5) -> List[str]:
         clean_q = query.strip()
         if len(clean_q) < 2:
             return []
 
+        lower_q = clean_q.lower()
+        now = time.time()
+
+        # Check memory cache first (< 0.01ms)
+        with self._lock:
+            cached = self._cache.get(lower_q)
+            if cached:
+                cached_time, cached_items = cached
+                if now - cached_time < 120.0:  # 2 minute TTL
+                    return cached_items[:limit]
+
         try:
-            with httpx.Client(timeout=self.timeout_sec, follow_redirects=True) as client:
-                resp = client.get(
-                    self.GOOGLE_SUGGEST_URL,
-                    params={"client": "chrome", "q": clean_q},
-                    headers=self.headers,
-                )
+            with self._lock:
+                if self._client is None or self._client.is_closed:
+                    self._init_client()
+                client = self._client
 
-                if resp.status_code != 200:
-                    return []
-
-                data = resp.json()
-                if isinstance(data, list) and len(data) >= 2 and isinstance(data[1], list):
-                    raw_suggestions = data[1]
-                    clean_results = []
-                    seen = set()
-
-                    for item in raw_suggestions:
-                        if isinstance(item, str):
-                            s = item.strip()
-                            if s and s.lower() not in seen:
-                                clean_results.append(s)
-                                seen.add(s.lower())
-                                if len(clean_results) >= limit:
-                                    break
-                    return clean_results
+            if client is None:
                 return []
+
+            resp = client.get(
+                self.GOOGLE_SUGGEST_URL,
+                params={"client": "chrome", "q": clean_q},
+            )
+
+            if resp.status_code != 200:
+                return []
+
+            data = resp.json()
+            if isinstance(data, list) and len(data) >= 2 and isinstance(data[1], list):
+                raw_suggestions = data[1]
+                clean_results = []
+                seen = set()
+
+                for item in raw_suggestions:
+                    if isinstance(item, str):
+                        s = item.strip()
+                        if s and s.lower() not in seen:
+                            clean_results.append(s)
+                            seen.add(s.lower())
+                            if len(clean_results) >= limit:
+                                break
+
+                with self._lock:
+                    # Bound cache to 150 items
+                    if len(self._cache) > 150:
+                        self._cache.clear()
+                    self._cache[lower_q] = (now, clean_results)
+
+                return clean_results
+            return []
         except Exception as e:
             logger.debug(f"Google autocomplete skipped for '{clean_q}': {e}")
+            # If client encountered an issue, reset it for next call
+            with self._lock:
+                if self._client:
+                    try:
+                        self._client.close()
+                    except Exception:
+                        pass
+                self._client = None
             return []
 
 

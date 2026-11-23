@@ -17,7 +17,7 @@ logger = setup_logger("omega.executor")
 # omega/ai/planner.py; only whitelisted args ever reach these functions.
 TOOL_TABLE = {
     "open_application":  ("omega.computer.applications", "open_application",
-                          ["app_name", "args"]),
+                          ["app_name", "app_name_or_path", "args"]),
     "close_application": ("omega.computer.applications", "close_application",
                           ["app_name"]),
     "focus_application": ("omega.computer.applications", "focus_application",

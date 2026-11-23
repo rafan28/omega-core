@@ -14,6 +14,7 @@ import re
 import time
 import subprocess
 import json
+import threading
 
 from rapidfuzz import fuzz
 from jarvis.logger import setup_logger
@@ -65,6 +66,8 @@ class SearchService:
         self.uwp_apps = []
         self.desktop_items = []
         self.user_dir_items = []
+        self._search_cache = {}
+        self._cache_lock = threading.Lock()
         self._init_builtins()
         self.installed_apps = list(self.built_in_apps)
 
@@ -86,7 +89,6 @@ class SearchService:
         self._assemble()
 
         # Background thread refreshes the full index (Start Menu + UWP)
-        import threading
         self._t = threading.Thread(target=self.scan_all, daemon=True,
                                    name="omega-search-index")
         self._t.start()
@@ -164,17 +166,58 @@ class SearchService:
             {"id": "cmd_sleep", "title": "Sleep / Suspend", "type": "action",
              "sub": "System Power", "command": "sleep", "path": "",
              "keywords": ["sleep", "suspend", "standby"]},
-            # AI starters
-            {"id": "ai_sum", "title": "Summarize my work today", "type": "ai",
-             "sub": "Ask Omega", "command": "Summarize my work today", "path": "",
-             "keywords": ["summarize", "work", "today", "recap"]},
-            {"id": "ai_yst", "title": "What was I working on yesterday?",
-             "type": "ai", "sub": "Ask Omega",
-             "command": "What was I working on yesterday?", "path": "",
-             "keywords": ["yesterday", "working", "history"]},
-            {"id": "ai_act", "title": "Show my recent activity", "type": "ai",
-             "sub": "Ask Omega", "command": "Show my recent activity", "path": "",
-             "keywords": ["activity", "recent", "apps", "timeline"]},
+        ]
+
+        # Registered AI actions catalog for Universal Search
+        self.ai_actions = [
+            {
+                "id": "ai_summarize_today",
+                "title": "Summarize what I did today",
+                "type": "ai",
+                "sub": "AI Activity Summary",
+                "command": "summarize what I did today",
+                "keywords": ["summarize", "today", "activity", "work", "what did i do today", "summary of today", "daily summary", "recap"],
+            },
+            {
+                "id": "ai_summarize_recent",
+                "title": "Summarize my recent activity",
+                "type": "ai",
+                "sub": "AI Activity Summary",
+                "command": "summarize my recent activity",
+                "keywords": ["summarize", "recent", "activity", "work", "history", "recent activity", "apps", "timeline", "what was i doing"],
+            },
+            {
+                "id": "ai_what_working_on",
+                "title": "What was I working on yesterday?",
+                "type": "ai",
+                "sub": "AI Context Retrieval",
+                "command": "what was I working on yesterday?",
+                "keywords": ["what was i working on", "yesterday", "working", "context", "history", "what did i work on"],
+            },
+            {
+                "id": "ai_explain_project",
+                "title": "Explain what this project does",
+                "type": "ai",
+                "sub": "AI Project Analysis",
+                "command": "explain what this project does",
+                "keywords": ["explain", "project", "codebase", "overview", "what does this project do", "architecture"],
+            },
+            {
+                "id": "ai_week_summary",
+                "title": "Summarize my activity this week",
+                "type": "ai",
+                "sub": "AI Activity Summary",
+                "command": "summarize my activity this week",
+                "keywords": ["week", "summarize my week", "weekly", "activity this week", "what did i do this week"],
+            },
+            {
+                "id": "ai_explain_doc",
+                "title": "Explain this document",
+                "type": "ai",
+                "sub": "AI Document Analysis",
+                "command": "explain this document",
+                "keywords": ["explain", "document", "pdf", "analyze", "file analysis", "paper"],
+            },
         ]
 
     # ── Index build ───────────────────────────────────────────────
@@ -383,17 +426,38 @@ class SearchService:
             self.workspace_items = []
 
     def _assemble(self):
-        self.items = (
+        raw = (
             self.installed_apps + self.uwp_apps + self.system_commands
+            + getattr(self, "ai_actions", [])
             + self.workspace_items + self.recent_files + self.desktop_items
             + self.user_dir_items
         )
+        # Precompute normalized search metadata so scoring avoids repeated lower() and regex splits
+        for it in raw:
+            t = it.get("title", "")
+            it["_title_lower"] = t.lower()
+            it["_kws_lower"] = [k.lower() for k in it.get("keywords", [])]
+            words = re.split(r"[-_. ]", t)
+            it["_acronym"] = "".join(w[0] for w in words if w).lower()
+        self.items = raw
+        if hasattr(self, "_cache_lock") and hasattr(self, "_search_cache"):
+            with self._cache_lock:
+                self._search_cache.clear()
 
     # ── Query ─────────────────────────────────────────────────────
 
     def search(self, query, active_cat="all", limit=30):
-        """Ranked search across the whole index."""
+        """Ranked search across the whole index with caching."""
         q = (query or "").strip().lower()
+        cache_key = (q, active_cat, limit)
+        if hasattr(self, "_cache_lock"):
+            with self._cache_lock:
+                cached = self._search_cache.get(cache_key)
+                if cached:
+                    cached_time, cached_res = cached
+                    if time.time() - cached_time < 30.0:  # 30s TTL
+                        return cached_res
+
         pool = self.items
         if active_cat != "all":
             tmap = {"app": ["app"], "settings": ["settings", "action"],
@@ -427,6 +491,34 @@ class SearchService:
         usage = self.history.usage_map()
         scored = []
 
+        # Action intent prefixes (e.g., "open chrome", "launch vscode")
+        action_target = None
+        for pfx in ("open ", "launch ", "start ", "run "):
+            if q.startswith(pfx):
+                action_target = q[len(pfx):].strip()
+                break
+
+        # Question / AI intent (e.g. "what was I working on", "explain...", "summarize...")
+        is_question = q.startswith((
+            "what ", "why ", "how ", "when ", "where ", "tell me ",
+            "explain ", "did i ", "was i ", "summarize", "show my ",
+            "find what ", "who ",
+        )) or "?" in q
+
+        # Synthesize top AI action for direct questions
+        if is_question and len(q) >= 5:
+            scored.append((
+                125,
+                {
+                    "id": f"ai_ask_{abs(hash(q)) % 100000}",
+                    "title": f"Ask Omega: \"{query.strip()}\"",
+                    "type": "ai",
+                    "sub": "AI Question & Context Analysis",
+                    "command": query.strip(),
+                    "keywords": [q],
+                }
+            ))
+
         # Check if query matches any previous search in history
         try:
             for rq in self.history.get_recent_queries(limit=10):
@@ -447,27 +539,54 @@ class SearchService:
 
         for item in pool:
             s = self._score_item(item, q)
+            # If user typed an action prefix ("open <target>"), also evaluate target
+            if action_target:
+                s_action = self._score_item(item, action_target)
+                if s_action > 0 and item.get("type") in ("app", "folder", "file"):
+                    s = max(s, s_action + 30)
+
             if s > 0:
                 # Frequency boost: +2 per usage, capped
                 s += min(usage.get(item["id"], 0) * 2, 20)
                 scored.append((s, item))
+
         scored.sort(key=lambda x: x[0], reverse=True)
-        results = [x[1] for x in scored[:limit]]
+        # Deduplicate results by ID
+        seen = set()
+        results = []
+        for _, item in scored:
+            if item["id"] not in seen:
+                seen.add(item["id"])
+                results.append(item)
+            if len(results) >= limit:
+                break
+
+        if hasattr(self, "_cache_lock"):
+            with self._cache_lock:
+                if len(self._search_cache) > 200:
+                    self._search_cache.clear()
+                self._search_cache[cache_key] = (time.time(), results)
+
         return results
 
     def _score_item(self, item, q):
         """Tiered scoring: exact > prefix > acronym > word > substring > fuzzy."""
-        title = item["title"].lower()
-        kws = [k.lower() for k in item.get("keywords", [])]
+        title = item.get("_title_lower")
+        if title is None:
+            title = item["title"].lower()
+            item["_title_lower"] = title
+            item["_kws_lower"] = [k.lower() for k in item.get("keywords", [])]
+            words = re.split(r"[-_. ]", item["title"])
+            item["_acronym"] = "".join(w[0] for w in words if w).lower()
+
+        kws = item.get("_kws_lower", [])
 
         if title == q:
             return 130
         if title.startswith(q):
             return 100
         # acronym (vsc -> Visual Studio Code)
-        words = re.split(r"[-_. ]", title)
-        acronym = "".join(w[0] for w in words if w)
-        if acronym == q:
+        if item.get("_acronym") == q:
             return 95
         if any(k == q for k in kws):
             return 90
@@ -489,3 +608,6 @@ class SearchService:
     def record_launch(self, item_id, title):
         """Bump usage when a result is opened (feeds frequency ranking)."""
         self.history.record_usage(item_id, title)
+        if hasattr(self, "_cache_lock"):
+            with self._cache_lock:
+                self._search_cache.clear()

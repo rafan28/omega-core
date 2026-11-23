@@ -28,16 +28,21 @@ USER_FOLDERS = {
 
 def open_path(path):
     """Open a file or folder with its default application."""
-    if not path or not os.path.exists(path):
-        return {"success": False, "error": f"Path not found: {path}", "reversible": False}
+    if not path:
+        return {"success": False, "error": "No path provided", "reversible": False}
+    clean_path = str(path).strip().strip('"\'')
+    norm = os.path.normpath(os.path.expanduser(clean_path))
+    if not os.path.exists(norm):
+        return {"success": False, "error": f"Path not found: {norm}", "reversible": False}
     try:
-        os.startfile(path)
-        logger.info(f"Opened path: {path}")
+        os.startfile(norm)
+        logger.info(f"Opened path: {norm}")
         return {
-            "success": True, "data": {"path": path},
+            "success": True, "data": {"path": norm},
             "verification": {"exists": True, "verified": True}, "reversible": False,
         }
     except Exception as e:
+        logger.error(f"Failed to open path {norm}: {e}")
         return {"success": False, "error": str(e), "reversible": False}
 
 

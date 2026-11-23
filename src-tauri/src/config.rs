@@ -80,7 +80,7 @@ pub fn load_config() -> AppConfig {
     let mut config = AppConfig::default();
 
     // 1. Try reading workspace config.json first as baseline
-    for p in ["../../config.json", "../config.json", "config.json"] {
+    for p in ["../../../config.json", "../../config.json", "../config.json", "config.json", r"./config.json"] {
         if let Ok(txt) = std::fs::read_to_string(p) {
             if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&txt) {
                 if let Some(k) = parsed.get("api_key").and_then(|x| x.as_str()) {
@@ -150,4 +150,16 @@ pub fn persist_hotkey(hotkey: &str) -> Result<(), String> {
         .map_err(|e| format!("Failed to write user config: {}", e))?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_load_config_api_key() {
+        let cfg = load_config();
+        println!("Loaded API Key: '{}'", cfg.api_key);
+        println!("Loaded Hotkey: '{}'", cfg.hotkey);
+    }
 }

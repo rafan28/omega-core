@@ -13,6 +13,7 @@ import { HandoffBeam, type BeamPhase } from "./components/handoff-beam";
 export default function App() {
   const [mode, setMode] = useState<InteractionMode>("launcher");
   const [query, setQuery] = useState("");
+  const [aiInitialQuery, setAiInitialQuery] = useState("");
   const [backendUp, setBackendUp] = useState(true);
   const [isLaunchingWeb, setIsLaunchingWeb] = useState(false);
   const [isListening, setIsListening] = useState(false);
@@ -209,6 +210,7 @@ export default function App() {
   };
 
   const onQueryChange = (text: string) => {
+    console.log(`[OMEGA SEARCH] onQueryChange fired: "${text}" | current mode: ${mode}`);
     setQuery(text);
     setIsDropdownDismissed(false);
 
@@ -231,6 +233,7 @@ export default function App() {
     if (mode === "web") {
       const cached = suggestionsCache.current.get(clean.toLowerCase());
       if (cached) {
+        console.log(`[OMEGA SEARCH] suggestions cache hit for "${clean}": ${cached.length} items`);
         setWebSuggestions(cached);
         updateInlineSuffix(text, cached);
         return;
@@ -238,6 +241,7 @@ export default function App() {
     } else {
       const cached = launcherCache.current.get(clean.toLowerCase());
       if (cached) {
+        console.log(`[OMEGA SEARCH] launcher cache hit for "${clean}": ${cached.length} items`);
         setLauncherResults(cached);
         setInlineSuffix("");
         return;
@@ -253,24 +257,29 @@ export default function App() {
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
-    // Fast 120ms debounce for responsive feel
+    // Optimized 65ms debounce for snappy, immediate responsiveness
     webDebounceRef.current = window.setTimeout(async () => {
       try {
         setIsFetchingSuggestions(true);
         if (mode === "web") {
+          console.log(`[OMEGA SEARCH] fetching web suggestions for "${clean}" (reqId: ${reqId})...`);
           const list = await fetchSuggestions(clean, 6, controller.signal);
+          console.log(`[OMEGA SEARCH] web suggestions returned:`, list);
           if (reqId !== webReqIdRef.current) return;
           suggestionsCache.current.set(clean.toLowerCase(), list);
           setWebSuggestions(list);
           updateInlineSuffix(text, list);
         } else {
+          console.log(`[OMEGA SEARCH] fetching launcher search for "${clean}" (reqId: ${reqId})...`);
           const results = await search(clean, "all", controller.signal);
+          console.log(`[OMEGA SEARCH] launcher results returned:`, results);
           if (reqId !== webReqIdRef.current) return;
           launcherCache.current.set(clean.toLowerCase(), results);
           setLauncherResults(results);
           setInlineSuffix("");
         }
-      } catch {
+      } catch (err) {
+        console.warn(`[OMEGA SEARCH] provider error for "${clean}" (reqId: ${reqId}, current: ${webReqIdRef.current}):`, err);
         if (reqId === webReqIdRef.current) {
           if (mode === "web") {
             setWebSuggestions([]);
@@ -284,7 +293,7 @@ export default function App() {
           setIsFetchingSuggestions(false);
         }
       }
-    }, 120);
+    }, 65);
   };
 
   // ── Voice Input & Audio Analyser ──────────────────────────────────
@@ -373,16 +382,63 @@ export default function App() {
     }
   }, [query, showToast, stopVoiceInput]);
 
+  const isActivatingRef = useRef(false);
+
   const activateItem = useCallback(async (item: SearchItem) => {
+    if (isActivatingRef.current) return;
+    isActivatingRef.current = true;
+    setTimeout(() => { isActivatingRef.current = false; }, 350);
+
     stopVoiceInput();
-    try {
-      const res = await launchItem(item);
-      showToast(res.message ?? (res.success ? "Done" : "Failed"));
-      if (res.kind === "done") hide();
-    } catch (e) {
-      showToast(e instanceof Error ? e.message : "Launch failed");
+    if (item.type === "ai") {
+      setAiInitialQuery(item.command || item.title || query);
+      switchToMode("ai");
+      return;
     }
-  }, [showToast, hide, stopVoiceInput]);
+
+    console.log(`[OMEGA EXECUTE] ID: ${item.id} | Type: ${item.type} | Title: "${item.title}" | Path: "${item.path}" | Target: "${item.target}"`);
+
+    // Hide overlay immediately so UI returns instantly to desktop without lag
+    hide();
+
+    // 1. Try Native Windows process execution via Tauri IPC
+    let handledNatively = false;
+    try {
+      const msg = await invoke<string>("open_local_item", {
+        id: item.id || "",
+        title: item.title || "",
+        itemType: item.type || "file",
+        path: item.path || "",
+        target: item.target || "",
+        command: item.command || "",
+      });
+      console.log(`[OMEGA EXECUTE] Native launch succeeded: ${msg}`);
+      handledNatively = true;
+      // Record usage in Python backend asynchronously without re-executing file opening
+      launchItem({ ...item, record_only: true } as any).catch(() => {});
+    } catch (tauriErr) {
+      console.warn(`[OMEGA EXECUTE] Tauri native launch error / non-desktop:`, tauriErr);
+      const errStr = String(tauriErr);
+      // If error is an explicit missing file or execution error from Tauri, show it immediately
+      if (errStr.includes("does not exist") || errStr.includes("Failed") || errStr.includes("No valid path")) {
+        showToast(errStr);
+        return;
+      }
+    }
+
+    // 2. If not handled natively (e.g. browser environment), fallback to Python backend launch endpoint
+    if (!handledNatively) {
+      try {
+        const res = await launchItem(item);
+        console.log(`[OMEGA EXECUTE] Backend launch response:`, res);
+        if (!res.success) {
+          showToast(res.message ?? `Could not open ${item.title}`);
+        }
+      } catch (e) {
+        showToast(e instanceof Error ? e.message : "Launch failed");
+      }
+    }
+  }, [showToast, hide, stopVoiceInput, switchToMode, query]);
 
   const handleEnter = useCallback(async () => {
     stopVoiceInput();
@@ -442,7 +498,7 @@ export default function App() {
       return;
     }
 
-    // Mode is "launcher" (Regular Search)
+    // Mode is "launcher" (Universal Search)
     if (selectedIndex >= 0 && launcherResults[selectedIndex]) {
       await activateItem(launcherResults[selectedIndex]);
       return;
@@ -454,9 +510,29 @@ export default function App() {
       return;
     }
 
-    // Fallback if nothing indexed matches in launcher
-    await handleWebSearchSubmit(clean);
-  }, [mode, query, selectedIndex, webSuggestions, launcherResults, handleWebSearchSubmit, activateItem, stopVoiceInput]);
+    // Fallback in Universal Search: check if this is an AI question or task
+    const lowerClean = clean.toLowerCase();
+    const isAiQuestion = lowerClean.startsWith("what ") ||
+      lowerClean.startsWith("why ") ||
+      lowerClean.startsWith("how ") ||
+      lowerClean.startsWith("when ") ||
+      lowerClean.startsWith("where ") ||
+      lowerClean.startsWith("explain ") ||
+      lowerClean.startsWith("summarize") ||
+      lowerClean.startsWith("tell me ") ||
+      lowerClean.startsWith("find what ") ||
+      lowerClean.includes("?");
+
+    if (isAiQuestion) {
+      setAiInitialQuery(clean);
+      switchToMode("ai");
+      return;
+    }
+
+    // Never fallback to Google search in Universal Search
+    console.log(`[OMEGA RESULT] Action: BLOCKED (No local match, browser fallback prohibited) | Query: "${clean}"`);
+    showToast(`No local file, app, or command found for "${clean}"`);
+  }, [mode, query, selectedIndex, webSuggestions, launcherResults, handleWebSearchSubmit, activateItem, stopVoiceInput, switchToMode, showToast]);
 
   // ── Keyboard handling ─────────────────────────────────────────────
   const onKey = (e: React.KeyboardEvent) => {
@@ -580,6 +656,8 @@ export default function App() {
     !isDropdownDismissed &&
     (mode === "web" ? webSuggestions.length > 0 : launcherResults.length > 0);
 
+  console.log(`[OMEGA SEARCH] render -> mode: ${mode} | query: "${query}" | isAi: ${isAi} | isDropdownDismissed: ${isDropdownDismissed} | webCount: ${webSuggestions.length} | launcherCount: ${launcherResults.length} | hasExpandedContent: ${hasExpandedContent}`);
+
   return (
     <div className="stage" onClick={hide}>
       {isAi ? (
@@ -587,10 +665,11 @@ export default function App() {
           <MorphOrb
             onClose={hide}
             onSwitchToLauncher={() => {
+              setAiInitialQuery("");
               setQuery("");
               switchToMode("launcher");
             }}
-            initialQuery={query}
+            initialQuery={aiInitialQuery || query}
             backendUp={backendUp}
             showToast={showToast}
           />
@@ -740,6 +819,11 @@ export default function App() {
                       key={item.id + i}
                       className={`result-item ${i === selectedIndex ? "result-item--selected" : ""}`}
                       onClick={() => activateItem(item)}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        activateItem(item);
+                      }}
                       onMouseEnter={() => {
                         setSelectedIndex(i);
                       }}
@@ -810,6 +894,7 @@ function iconClassFor(type: string): string {
     case "action": return "item-action-icon";
     case "settings": return "item-settings-icon";
     case "workspace": return "item-workspace-icon";
+    case "ai": return "item-ai-icon";
     default: return "web-search-icon";
   }
 }
@@ -825,6 +910,7 @@ function badgeClassFor(type: string): string {
     case "action": return "result-kind--action";
     case "settings": return "result-kind--settings";
     case "workspace": return "result-kind--workspace";
+    case "ai": return "result-kind--ai";
     default: return "result-kind--google";
   }
 }
@@ -840,11 +926,19 @@ function badgeLabelFor(type: string, currentMode: InteractionMode): string {
     case "action": return "command";
     case "settings": return "system";
     case "workspace": return "project";
+    case "ai": return "ai";
     default: return currentMode === "web" ? "google" : "search";
   }
 }
 
 function renderIcon(type: string) {
+  if (type === "ai") {
+    return (
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83" />
+      </svg>
+    );
+  }
   if (type === "file") {
     return (
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
@@ -926,10 +1020,11 @@ function renderIcon(type: string) {
   );
 }
 
-function renderHighlightedSuggestion(suggestion: string, query: string) {
-  const q = query.trim().toLowerCase();
+function renderHighlightedSuggestion(suggestion?: string, query?: string) {
+  if (!suggestion) return null;
+  const q = (query || "").trim().toLowerCase();
   const lower = suggestion.toLowerCase();
-  const idx = lower.indexOf(q);
+  const idx = q ? lower.indexOf(q) : -1;
   if (!q || idx === -1) {
     return <span>{suggestion}</span>;
   }

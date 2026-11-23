@@ -48,6 +48,7 @@ class LaunchItemRequest(BaseModel):
     command: str = ""
     sub: str = ""
     uwp: bool = False
+    record_only: bool = False
 
 
 # ─── Routes ──────────────────────────────────────────────────────

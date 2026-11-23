@@ -152,6 +152,240 @@ fn open_search_query(
     Ok(())
 }
 
+/// Open a local file, folder, application, or system action directly on Windows.
+#[tauri::command]
+fn open_local_item(
+    app: AppHandle,
+    state: State<'_, ShellAppState>,
+    id: String,
+    title: String,
+    item_type: String,
+    path: String,
+    target: String,
+    command: String,
+) -> Result<String, String> {
+    println!(
+        "[OMEGA LOCAL EXEC] id='{}' type='{}' title='{}' path='{}' target='{}' command='{}'",
+        id, item_type, title, path, target, command
+    );
+
+    let clean_path = path.trim().trim_matches('"').trim_matches('\'').to_string();
+    let clean_target = target.trim().trim_matches('"').trim_matches('\'').to_string();
+    let clean_cmd = command.trim().trim_matches('"').trim_matches('\'').to_string();
+
+    match item_type.as_str() {
+        "file" => {
+            let eff = if !clean_path.is_empty() && std::path::Path::new(&clean_path).exists() {
+                clean_path
+            } else if !clean_target.is_empty() && std::path::Path::new(&clean_target).exists() {
+                clean_target
+            } else if !clean_path.is_empty() {
+                clean_path
+            } else {
+                clean_target
+            };
+
+            if eff.is_empty() {
+                return Err(format!("No valid path specified for '{}'", title));
+            }
+
+            let pb = std::path::PathBuf::from(&eff);
+            if !pb.exists() {
+                return Err(format!("File does not exist: {}", eff));
+            }
+            if pb.is_dir() {
+                #[cfg(windows)]
+                {
+                    std::process::Command::new("explorer.exe")
+                        .arg(&eff)
+                        .spawn()
+                        .map_err(|e| format!("Failed to open folder: {}", e))?;
+                }
+                #[cfg(not(windows))]
+                {
+                    #[allow(deprecated)]
+                    app.shell().open(&eff, None).map_err(|e| format!("Failed to open folder: {}", e))?;
+                }
+                hide_overlay(app, state);
+                return Ok(format!("Opened folder: {}", title));
+            }
+
+            #[allow(deprecated)]
+            app.shell().open(&eff, None).map_err(|e| format!("Failed to open file: {}", e))?;
+            hide_overlay(app, state);
+            Ok(format!("Opened {}", title))
+        }
+
+        "folder" => {
+            let eff = if !clean_path.is_empty() {
+                clean_path
+            } else if !clean_target.is_empty() {
+                clean_target
+            } else {
+                clean_cmd
+            };
+
+            if eff.is_empty() {
+                return Err(format!("No folder path specified for '{}'", title));
+            }
+
+            let pb = std::path::PathBuf::from(&eff);
+            if !pb.exists() {
+                return Err(format!("Folder does not exist: {}", eff));
+            }
+
+            #[cfg(windows)]
+            {
+                std::process::Command::new("explorer.exe")
+                    .arg(&eff)
+                    .spawn()
+                    .map_err(|e| format!("Failed to open Explorer: {}", e))?;
+            }
+            #[cfg(not(windows))]
+            {
+                #[allow(deprecated)]
+                app.shell().open(&eff, None).map_err(|e| format!("Failed to open folder: {}", e))?;
+            }
+
+            hide_overlay(app, state);
+            Ok(format!("Opened folder {}", title))
+        }
+
+        "app" => {
+            if clean_target.starts_with("shell:") {
+                #[allow(deprecated)]
+                app.shell().open(&clean_target, None).map_err(|e| format!("Failed to launch UWP app: {}", e))?;
+                hide_overlay(app, state);
+                return Ok(format!("Launched {}", title));
+            }
+
+            let eff_app = if !clean_path.is_empty() && std::path::Path::new(&clean_path).exists() {
+                clean_path
+            } else if !clean_target.is_empty() && std::path::Path::new(&clean_target).exists() {
+                clean_target.clone()
+            } else {
+                String::new()
+            };
+
+            if !eff_app.is_empty() {
+                #[allow(deprecated)]
+                app.shell().open(&eff_app, None).map_err(|e| format!("Failed to launch app: {}", e))?;
+                hide_overlay(app, state);
+                return Ok(format!("Launched {}", title));
+            }
+
+            let app_cmd = if !clean_cmd.is_empty() {
+                clean_cmd
+            } else {
+                clean_target
+            };
+
+            if app_cmd.is_empty() {
+                return Err(format!("No executable specified for '{}'", title));
+            }
+
+            #[cfg(windows)]
+            {
+                #[allow(deprecated)]
+                let shell_res = app.shell().open(&app_cmd, None);
+                if shell_res.is_err() {
+                    std::process::Command::new(&app_cmd)
+                        .spawn()
+                        .map_err(|e| format!("Failed to launch '{}': {}", app_cmd, e))?;
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                std::process::Command::new(&app_cmd)
+                    .spawn()
+                    .map_err(|e| format!("Failed to launch '{}': {}", app_cmd, e))?;
+            }
+
+            hide_overlay(app, state);
+            Ok(format!("Launched {}", title))
+        }
+
+        "action" => {
+            if id == "cmd_lock" || clean_cmd.contains("LockWorkStation") {
+                #[cfg(windows)]
+                {
+                    std::process::Command::new("rundll32.exe")
+                        .args(&["user32.dll,LockWorkStation"])
+                        .spawn()
+                        .map_err(|e| format!("Failed to lock workstation: {}", e))?;
+                }
+                hide_overlay(app, state);
+                return Ok("Workstation locked".to_string());
+            }
+            if clean_cmd == "shutdown" || id == "cmd_shutdown" {
+                #[cfg(windows)]
+                {
+                    std::process::Command::new("shutdown")
+                        .args(&["/s", "/t", "60"])
+                        .spawn()
+                        .map_err(|e| format!("Failed to schedule shutdown: {}", e))?;
+                }
+                hide_overlay(app, state);
+                return Ok("Shutdown scheduled in 60s (run 'shutdown /a' to abort)".to_string());
+            }
+            if clean_cmd == "restart" || id == "cmd_restart" {
+                #[cfg(windows)]
+                {
+                    std::process::Command::new("shutdown")
+                        .args(&["/r", "/t", "60"])
+                        .spawn()
+                        .map_err(|e| format!("Failed to schedule restart: {}", e))?;
+                }
+                hide_overlay(app, state);
+                return Ok("Restart scheduled in 60s".to_string());
+            }
+            if clean_cmd == "sleep" || id == "cmd_sleep" {
+                #[cfg(windows)]
+                {
+                    std::process::Command::new("rundll32.exe")
+                        .args(&["powrprof.dll,SetSuspendState", "0,1,0"])
+                        .spawn()
+                        .map_err(|e| format!("Failed to suspend workstation: {}", e))?;
+                }
+                hide_overlay(app, state);
+                return Ok("Workstation suspended".to_string());
+            }
+            hide_overlay(app, state);
+            Ok(format!("Executed command: {}", title))
+        }
+
+        "settings" => {
+            let s_target = if !clean_cmd.is_empty() {
+                &clean_cmd
+            } else {
+                "ms-settings:"
+            };
+            #[allow(deprecated)]
+            app.shell().open(s_target, None).map_err(|e| format!("Failed to open settings: {}", e))?;
+            hide_overlay(app, state);
+            Ok(format!("Opened {}", title))
+        }
+
+        _ => {
+            let eff = if !clean_path.is_empty() {
+                clean_path
+            } else if !clean_target.is_empty() {
+                clean_target
+            } else {
+                clean_cmd
+            };
+            if !eff.is_empty() {
+                #[allow(deprecated)]
+                app.shell().open(&eff, None).map_err(|e| format!("Failed to open: {}", e))?;
+                hide_overlay(app, state);
+                Ok(format!("Opened {}", title))
+            } else {
+                Err(format!("Unsupported or empty item: {}", title))
+            }
+        }
+    }
+}
+
 /// Signal from frontend that it has mounted and rendered.
 #[tauri::command]
 fn app_ready() {
@@ -246,7 +480,10 @@ fn ensure_backend_running() {
     let candidates = [
         cur.clone(),
         exe.parent().unwrap_or(&cur).to_path_buf(),
+        exe.parent().and_then(|p| p.parent()).unwrap_or(&cur).to_path_buf(),
         exe.parent().and_then(|p| p.parent()).and_then(|p| p.parent()).unwrap_or(&cur).to_path_buf(),
+        exe.parent().and_then(|p| p.parent()).and_then(|p| p.parent()).and_then(|p| p.parent()).unwrap_or(&cur).to_path_buf(),
+        std::path::PathBuf::from(r"./"),
     ];
 
     for root in &candidates {
@@ -295,6 +532,9 @@ fn kill_orphan_instances() {
 }
 
 fn main() {
+    #[cfg(windows)]
+    std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--remote-debugging-port=9225");
+
     kill_orphan_instances();
     let cfg = load_config();
 
@@ -316,6 +556,7 @@ fn main() {
             hide_overlay,
             set_shell_mode,
             open_search_query,
+            open_local_item,
             app_ready
         ])
         .plugin(

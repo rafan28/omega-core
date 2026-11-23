@@ -6,6 +6,7 @@ history into one object so FastAPI routes stay thin. All heavy imports are
 lazy / Windows-guarded so tests run on any OS.
 """
 
+import os
 import threading
 
 from jarvis.logger import setup_logger
@@ -131,6 +132,9 @@ class OmegaService:
         title = item.get("title", "")
         self.history.record_usage(item_id, title)
 
+        if item.get("record_only"):
+            return {"kind": "done", "success": True, "message": f"Recorded usage for {title}"}
+
         if itype == "ai":
             return {"kind": "ai", "query": item.get("command", title)}
 
@@ -150,30 +154,43 @@ class OmegaService:
                 return {"kind": "done", "success": False, "message": str(e)}
 
         target = item.get("target") or item.get("path") or item.get("command", "")
+        path = item.get("path") or item.get("target") or item.get("command", "")
         command = item.get("command", "")
 
         if itype == "app":
-            if item.get("uwp") or target.startswith("shell:"):
+            if item.get("uwp") or str(target).startswith("shell:"):
                 import os as _os
                 try:
-                    _os.startfile(target)
+                    _os.startfile(str(target))
                     return {"kind": "done", "success": True, "message": f"Opened {title}"}
                 except Exception as e:
-                    return {"kind": "done", "success": False, "message": str(e)}
-            # .lnk shortcuts open via ShellExecute; raw exes via executor
-            if target.lower().endswith(".lnk") or (
-                    target and str(target).endswith(".exe") and not command):
-                res = self.execute_step("open_path", {"path": target}, query=title)
+                    return {"kind": "done", "success": False, "message": f"Could not open {title}: {e}"}
+
+            # Direct file/shortcut resolution
+            eff_path = path if (path and os.path.exists(path)) else target
+            if eff_path and (str(eff_path).lower().endswith(".lnk") or (os.path.exists(eff_path) and str(eff_path).lower().endswith(".exe"))):
+                res = self.execute_step("open_path", {"path": eff_path}, query=title)
             else:
-                res = self.execute_step("open_application",
-                                        {"app_name": command or target}, query=title)
-            return {"kind": "done", "success": res.get("success", False),
-                    "message": title if res.get("success") else res.get("error", "")}
+                app_target = command or target or path
+                res = self.execute_step("open_application", {"app_name": app_target}, query=title)
+
+            ok = res.get("success", False)
+            return {
+                "kind": "done",
+                "success": ok,
+                "message": f"Launched {title}" if ok else res.get("error", f"Could not launch {title}"),
+            }
 
         if itype in ("file", "folder"):
-            res = self.execute_step("open_path", {"path": target}, query=title)
-            return {"kind": "done", "success": res.get("success", False),
-                    "message": title if res.get("success") else res.get("error", "")}
+            # Check target first, then fallback to path if target is empty or invalid
+            eff_path = target if (target and os.path.exists(target)) else path
+            res = self.execute_step("open_path", {"path": eff_path}, query=title)
+            ok = res.get("success", False)
+            return {
+                "kind": "done",
+                "success": ok,
+                "message": f"Opened {title}" if ok else res.get("error", f"Could not open {title}"),
+            }
 
         if itype == "history":
             return {"kind": "done", "success": True, "message": f"Search: {command or title}", "query": command or title}
