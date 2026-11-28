@@ -8,8 +8,8 @@ import json
 DB_PATH = os.path.join(os.path.dirname(__file__), "..", "jarvis_memory.db")
 
 class Memory:
-    def __init__(self):
-        self.db_path = DB_PATH
+    def __init__(self, db_path=None):
+        self.db_path = db_path or DB_PATH
         self._init_db()
 
     def _get_connection(self):
@@ -98,6 +98,19 @@ class Memory:
                 snapshot_data   TEXT NOT NULL
             )
         """)
+
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_workspace_apps_name ON workspace_apps (workspace_name)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_workspace_snapshots_name ON workspace_snapshots (workspace_name, captured_at DESC)")
+        for _col in ["placement_json TEXT", "state TEXT", "args TEXT", "cwd TEXT", "monitor TEXT"]:
+            try:
+                cursor.execute(f"ALTER TABLE workspace_apps ADD COLUMN {_col}")
+            except Exception:
+                pass
+        for _col in ["category TEXT"]:
+            try:
+                cursor.execute(f"ALTER TABLE workspaces ADD COLUMN {_col}")
+            except Exception:
+                pass
 
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS pinned_memories (
@@ -393,16 +406,16 @@ class Memory:
         conn.close()
         return dict(row) if row else None
     
-    def create_workspace(self, name, description=None):
+    def create_workspace(self, name, description=None, category=None):
         """Create a new workspace."""
         conn = self._get_connection()
         cursor = conn.cursor()
         now = datetime.now().isoformat()
         try:
             cursor.execute("""
-                INSERT INTO workspaces (name, description, created_at)
-                VALUES (?, ?, ?)
-            """, (name, description, now))
+                INSERT INTO workspaces (name, description, category, created_at)
+                VALUES (?, ?, ?, ?)
+            """, (name, description, category, now))
             conn.commit()
             return True
         except sqlite3.IntegrityError:
@@ -429,15 +442,26 @@ class Memory:
         return [dict(row) for row in rows]
 
     def add_app_to_workspace(self, workspace_name, app_name,
-                            executable_path=None, launch_order=0):
-        """Add an application to a workspace."""
+                            executable_path=None, launch_order=0,
+                            placement_json=None, state=None, args=None,
+                            cwd=None, monitor=None):
+        """Add an application to a workspace with optional placement metadata."""
+        if isinstance(args, list):
+            args = " ".join(args)
+        elif args is not None:
+            args = str(args)
+        if isinstance(monitor, (dict, list)):
+            monitor = json.dumps(monitor)
+        elif monitor is not None:
+            monitor = str(monitor)
+
         conn = self._get_connection()
         cursor = conn.cursor()
         cursor.execute("""
             INSERT INTO workspace_apps
-            (workspace_name, app_name, executable_path, launch_order)
-            VALUES (?, ?, ?, ?)
-        """, (workspace_name, app_name, executable_path, launch_order))
+            (workspace_name, app_name, executable_path, launch_order, placement_json, state, args, cwd, monitor)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (workspace_name, app_name, executable_path, launch_order, placement_json, state, args, cwd, monitor))
         conn.commit()
         conn.close()
 
@@ -455,13 +479,57 @@ class Memory:
         return [dict(row) for row in rows]
 
     def delete_workspace(self, name):
-        """Delete a workspace and its apps."""
+        """Delete a workspace, its apps, and its snapshots."""
         conn = self._get_connection()
         cursor = conn.cursor()
         cursor.execute("DELETE FROM workspaces WHERE name = ?", (name,))
         cursor.execute("DELETE FROM workspace_apps WHERE workspace_name = ?", (name,))
+        cursor.execute("DELETE FROM workspace_snapshots WHERE workspace_name = ?", (name,))
         conn.commit()
         conn.close()
+
+    def clear_workspace_apps(self, workspace_name):
+        """Remove all configured apps from a workspace before re-populating."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM workspace_apps WHERE workspace_name = ?", (workspace_name,))
+        conn.commit()
+        conn.close()
+
+    def update_workspace(self, name, description=None, new_name=None, category=None):
+        """Update workspace details (name, description, category)."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        if new_name and new_name != name:
+            cursor.execute(
+                """
+                UPDATE workspaces
+                SET name = ?,
+                    description = coalesce(?, description),
+                    category = coalesce(?, category)
+                WHERE name = ?
+                """,
+                (new_name, description, category, name),
+            )
+            cursor.execute("UPDATE workspace_apps SET workspace_name = ? WHERE workspace_name = ?",
+                           (new_name, name))
+            cursor.execute("UPDATE workspace_snapshots SET workspace_name = ? WHERE workspace_name = ?",
+                           (new_name, name))
+        else:
+            updates = []
+            params = []
+            if description is not None:
+                updates.append("description = ?")
+                params.append(description)
+            if category is not None:
+                updates.append("category = ?")
+                params.append(category)
+            if updates:
+                params.append(name)
+                cursor.execute(f"UPDATE workspaces SET {', '.join(updates)} WHERE name = ?", tuple(params))
+        conn.commit()
+        conn.close()
+        return True
 
     def update_workspace_used(self, name):
         """Update last_used and increment use_count."""

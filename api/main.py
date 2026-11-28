@@ -143,6 +143,7 @@ from api.routes import actions as action_routes
 from api.routes import privacy as privacy_routes
 from api.routes import retention as retention_routes
 from api.routes import omega as omega_routes
+from api.routes import document as document_routes
 
 from fastapi.staticfiles import StaticFiles
 import os
@@ -155,6 +156,8 @@ app.include_router(action_routes.router, prefix="/actions", tags=["Actions"])
 app.include_router(privacy_routes.router, prefix="/privacy", tags=["Privacy"])
 app.include_router(retention_routes.router, prefix="/retention", tags=["Retention"])
 app.include_router(omega_routes.router, prefix="/omega", tags=["Omega"])
+app.include_router(document_routes.router, prefix="/omega/document", tags=["Document Analysis"])
+app.include_router(document_routes.router, prefix="/document", tags=["Document Analysis"])
 
 # Mount VoidShare frontend if present
 if os.path.isdir("frontend"):

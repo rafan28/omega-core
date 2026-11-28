@@ -6,14 +6,17 @@ import {
   setApiKey, health, search, launchItem,
   warmBackend, fetchSuggestions,
 } from "./api";
-import type { SearchItem, HotkeyConfig, InteractionMode, WebSuggestion } from "./types";
+import type { SearchItem, HotkeyConfig, InteractionMode, WebSuggestion, ActiveFileContext } from "./types";
 import { MorphOrb } from "./components/MorphOrb";
 import { HandoffBeam, type BeamPhase } from "./components/handoff-beam";
+import { WorkspaceView, type WorkspaceSubView } from "./components/WorkspaceView";
 
 export default function App() {
   const [mode, setMode] = useState<InteractionMode>("launcher");
   const [query, setQuery] = useState("");
   const [aiInitialQuery, setAiInitialQuery] = useState("");
+  const [activeFileContext, setActiveFileContext] = useState<ActiveFileContext | null>(null);
+  const [initialAction, setInitialAction] = useState<"summarize" | "explain" | null>(null);
   const [backendUp, setBackendUp] = useState(true);
   const [isLaunchingWeb, setIsLaunchingWeb] = useState(false);
   const [isListening, setIsListening] = useState(false);
@@ -31,6 +34,11 @@ export default function App() {
   // ── Omnibox Autocomplete & Search State ──────────────────────────
   const [webSuggestions, setWebSuggestions] = useState<WebSuggestion[]>([]);
   const [launcherResults, setLauncherResults] = useState<SearchItem[]>([]);
+  const [workspaceViewConfig, setWorkspaceViewConfig] = useState<{
+    isOpen: boolean;
+    view: WorkspaceSubView;
+    name?: string;
+  } | null>(null);
   const [selectedIndex, setSelectedIndex] = useState<number>(-1);
   const [inlineSuffix, setInlineSuffix] = useState<string>("");
   const [isFetchingSuggestions, setIsFetchingSuggestions] = useState<boolean>(false);
@@ -140,9 +148,10 @@ export default function App() {
     };
   }, []);
 
-  const showToast = useCallback((msg: string) => {
+  const showToast = useCallback((msg: string, duration?: number) => {
     setToast(msg);
-    setTimeout(() => setToast(""), 2600);
+    const ms = duration ?? (msg.includes("\n") || msg.length > 40 ? 5500 : 2800);
+    setTimeout(() => setToast(""), ms);
   }, []);
 
   const stopVoiceInput = useCallback(() => {
@@ -171,8 +180,33 @@ export default function App() {
     }
   }, [stopVoiceInput]);
 
+  // Global Escape key handler and window focus recovery
+  useEffect(() => {
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (workspaceViewConfig?.isOpen) {
+          setWorkspaceViewConfig(null);
+          return;
+        }
+        hide();
+      }
+    };
+    const handleWindowFocus = () => {
+      inputRef.current?.focus();
+    };
+    window.addEventListener("keydown", handleGlobalKeyDown, true);
+    window.addEventListener("focus", handleWindowFocus);
+    return () => {
+      window.removeEventListener("keydown", handleGlobalKeyDown, true);
+      window.removeEventListener("focus", handleWindowFocus);
+    };
+  }, [hide, workspaceViewConfig]);
+
   const switchToMode = useCallback((newMode: InteractionMode) => {
     stopVoiceInput();
+    setWorkspaceViewConfig(null);
     setMode(newMode);
     setQuery("");
     setWebSuggestions([]);
@@ -391,8 +425,61 @@ export default function App() {
 
     stopVoiceInput();
     if (item.type === "ai") {
+      const action = item.action as "summarize" | "explain" | undefined;
+      if (action === "summarize" || action === "explain") {
+        if (item.path) {
+          setActiveFileContext({
+            path: item.path,
+            name: item.file_name || item.title,
+          });
+          setInitialAction(action);
+          setAiInitialQuery("");
+          switchToMode("ai");
+          return;
+        } else {
+          setActiveFileContext(null);
+          setInitialAction(action);
+          setAiInitialQuery("");
+          switchToMode("ai");
+          return;
+        }
+      }
       setAiInitialQuery(item.command || item.title || query);
       switchToMode("ai");
+      return;
+    }
+
+    if (item.type === "history") {
+      setQuery(item.command || item.title);
+      return;
+    }
+
+    if (item.type === "workspace") {
+      const rawCmd = item.command || "";
+      if (item.id === "ws_cmd_capture_preview" || rawCmd === "__capture_preview__") {
+        setWorkspaceViewConfig({ isOpen: true, view: "preview" });
+        setIsDropdownDismissed(false);
+        return;
+      }
+      if (item.id === "ws_cmd_create" || rawCmd === "__create_workspace__") {
+        setWorkspaceViewConfig({ isOpen: true, view: "editor" });
+        setIsDropdownDismissed(false);
+        return;
+      }
+      if (item.id === "ws_cmd_list" || rawCmd === "__list_workspaces__") {
+        setWorkspaceViewConfig({ isOpen: true, view: "list" });
+        setIsDropdownDismissed(false);
+        return;
+      }
+      if (rawCmd.startsWith("__save_workspace__:")) {
+        const wsName = rawCmd.split(":")[1];
+        setWorkspaceViewConfig({ isOpen: true, view: "preview", name: wsName });
+        setIsDropdownDismissed(false);
+        return;
+      }
+      const wsName = item.target || (rawCmd.startsWith("__restore__:") ? rawCmd.split(":")[1] : item.title);
+      setWorkspaceViewConfig({ isOpen: true, view: "progress", name: wsName });
+      setIsDropdownDismissed(false);
       return;
     }
 
@@ -415,7 +502,7 @@ export default function App() {
       console.log(`[OMEGA EXECUTE] Native launch succeeded: ${msg}`);
       handledNatively = true;
       // Record usage in Python backend asynchronously without re-executing file opening
-      launchItem({ ...item, record_only: true } as any).catch(() => {});
+      launchItem({ ...item, record_only: true } as any).catch(() => { });
     } catch (tauriErr) {
       console.warn(`[OMEGA EXECUTE] Tauri native launch error / non-desktop:`, tauriErr);
       const errStr = String(tauriErr);
@@ -439,6 +526,18 @@ export default function App() {
       }
     }
   }, [showToast, hide, stopVoiceInput, switchToMode, query]);
+
+  const startFileAnalysis = useCallback((item: SearchItem, action: "summarize" | "explain") => {
+    const filePath = item.path || item.target || "";
+    const fileName = item.title || (filePath ? filePath.split(/[/\\]/).pop() || "Document" : "Document");
+    setActiveFileContext({
+      path: filePath,
+      name: fileName,
+    });
+    setInitialAction(action);
+    setAiInitialQuery("");
+    switchToMode("ai");
+  }, [switchToMode]);
 
   const handleEnter = useCallback(async () => {
     stopVoiceInput();
@@ -510,8 +609,94 @@ export default function App() {
       return;
     }
 
-    // Fallback in Universal Search: check if this is an AI question or task
+    // Check for workspace command fast-path in Universal Search
     const lowerClean = clean.toLowerCase();
+    const saveMatch = lowerClean.match(/^(?:save|snapshot|capture)(?:\s+(?:my|the|current))?\s+(?:desktop|workspace|state)(?:\s+as\s+(\w[\w\s-]*))?$/i) ||
+      lowerClean.match(/^save(?:\s+current)?\s+(?:workspace|state)(?:\s+as)?\s+(\w[\w\s-]*)$/i);
+    if (saveMatch) {
+      const wsName = (saveMatch[1] || `workspace_${new Date().toISOString().slice(0, 10)}`).trim();
+      hide();
+      try {
+        const res = await launchItem({
+          id: `ws_cmd_save_${wsName}`,
+          title: `Save Workspace: ${wsName}`,
+          type: "workspace",
+          command: `__save_workspace__:${wsName}`,
+          target: wsName,
+          sub: "Workspace Command",
+        });
+        showToast(res.message || `Workspace '${wsName}' saved successfully`);
+      } catch (e) {
+        showToast(e instanceof Error ? e.message : "Failed to save workspace");
+      }
+      return;
+    }
+
+    const listMatch = lowerClean.match(/^(?:show|list|get)?\s*(?:all\s+|my\s+)?workspaces$/i) || lowerClean === "workspaces";
+    if (listMatch) {
+      hide();
+      try {
+        const res = await launchItem({
+          id: "ws_cmd_list",
+          title: "List Workspaces",
+          type: "workspace",
+          command: "__list_workspaces__",
+          target: "all",
+          sub: "Workspace Command",
+        });
+        showToast(res.message || "Workspaces listed");
+      } catch (e) {
+        showToast(e instanceof Error ? e.message : "Failed to list workspaces");
+      }
+      return;
+    }
+
+    const restoreMatch = lowerClean.match(/^(?:restore|launch|open)(?:\s+(?:my|the))?(?:\s+workspace)?\s+(\w[\w\s-]*?)(?:\s+workspace)?$/i) ||
+      lowerClean.match(/^(\w[\w\s-]*?)\s+workspace$/i);
+    if (restoreMatch) {
+      const wsName = restoreMatch[1].trim();
+      if (wsName && wsName !== "workspace" && wsName !== "desktop" && wsName !== "all") {
+        hide();
+        try {
+          const res = await launchItem({
+            id: `ws_cmd_restore_${wsName}`,
+            title: `Restore Workspace: ${wsName}`,
+            type: "workspace",
+            command: `__restore__:${wsName}`,
+            target: wsName,
+            sub: "Workspace Command",
+          });
+          showToast(res.message || `Workspace '${wsName}' restored`);
+        } catch (e) {
+          showToast(e instanceof Error ? e.message : "Failed to restore workspace");
+        }
+        return;
+      }
+    }
+
+    const deleteMatch = lowerClean.match(/^delete(?:\s+(?:my|the))?(?:\s+workspace)?\s+(\w[\w\s-]*?)(?:\s+workspace)?$/i);
+    if (deleteMatch) {
+      const wsName = deleteMatch[1].trim();
+      if (wsName && wsName !== "workspace") {
+        hide();
+        try {
+          const res = await launchItem({
+            id: `ws_cmd_delete_${wsName}`,
+            title: `Delete Workspace: ${wsName}`,
+            type: "workspace",
+            command: `__delete_workspace__:${wsName}`,
+            target: wsName,
+            sub: "Workspace Command",
+          });
+          showToast(res.message || `Workspace '${wsName}' deleted`);
+        } catch (e) {
+          showToast(e instanceof Error ? e.message : "Failed to delete workspace");
+        }
+        return;
+      }
+    }
+
+    // Fallback in Universal Search: check if this is an AI question or task
     const isAiQuestion = lowerClean.startsWith("what ") ||
       lowerClean.startsWith("why ") ||
       lowerClean.startsWith("how ") ||
@@ -555,20 +740,11 @@ export default function App() {
       lastSpaceTimeRef.current = 0;
     }
 
-    // 2. Escape handling: closes dropdown if open, else closes overlay
+    // 2. Escape handling: immediately closes overlay
     if (e.key === "Escape") {
       e.preventDefault();
       if (isListening) {
         stopVoiceInput();
-        return;
-      }
-      if (mode === "ai") {
-        switchToMode("launcher");
-        return;
-      }
-      if (hasExpandedContent) {
-        setIsDropdownDismissed(true);
-        setInlineSuffix("");
         return;
       }
       hide();
@@ -652,14 +828,53 @@ export default function App() {
 
   const hasExpandedContent =
     !isAi &&
-    query.trim() !== "" &&
-    !isDropdownDismissed &&
-    (mode === "web" ? webSuggestions.length > 0 : launcherResults.length > 0);
+    (Boolean(workspaceViewConfig?.isOpen) ||
+      (query.trim() !== "" &&
+        !isDropdownDismissed &&
+        (mode === "web" ? webSuggestions.length > 0 : launcherResults.length > 0)));
+
+  // Dynamically update Tauri window height as content expands or collapses
+  useEffect(() => {
+    if (mode === "ai") {
+      invoke("set_overlay_height", { height: 560 }).catch(() => { });
+      return;
+    }
+
+    if (workspaceViewConfig?.isOpen) {
+      invoke("set_overlay_height", { height: 520 }).catch(() => { });
+      return;
+    }
+
+    if (!hasExpandedContent) {
+      invoke("set_overlay_height", { height: 88 }).catch(() => { });
+      return;
+    }
+
+    // Measure actual rendered DOM height
+    const timer = setTimeout(() => {
+      const shellEl = document.querySelector(".omega-shell") as HTMLElement | null;
+      if (shellEl) {
+        const measured = Math.ceil(shellEl.getBoundingClientRect().height);
+        const target = Math.max(88, Math.min(640, measured + 8));
+        invoke("set_overlay_height", { height: target }).catch(() => { });
+      }
+    }, 16);
+
+    return () => clearTimeout(timer);
+  }, [mode, hasExpandedContent, workspaceViewConfig?.isOpen, launcherResults.length, webSuggestions.length]);
 
   console.log(`[OMEGA SEARCH] render -> mode: ${mode} | query: "${query}" | isAi: ${isAi} | isDropdownDismissed: ${isDropdownDismissed} | webCount: ${webSuggestions.length} | launcherCount: ${launcherResults.length} | hasExpandedContent: ${hasExpandedContent}`);
 
   return (
-    <div className="stage" onClick={hide}>
+    <div
+      className="stage"
+      onClick={hide}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) {
+          hide();
+        }
+      }}
+    >
       {isAi ? (
         <div className="palette palette--ai" onClick={(e) => e.stopPropagation()}>
           <MorphOrb
@@ -667,9 +882,18 @@ export default function App() {
             onSwitchToLauncher={() => {
               setAiInitialQuery("");
               setQuery("");
+              setActiveFileContext(null);
+              setInitialAction(null);
               switchToMode("launcher");
             }}
             initialQuery={aiInitialQuery || query}
+            initialFile={activeFileContext}
+            initialAction={initialAction}
+            onSelectFile={(f) => setActiveFileContext(f)}
+            onClearFile={() => {
+              setActiveFileContext(null);
+              setInitialAction(null);
+            }}
             backendUp={backendUp}
             showToast={showToast}
           />
@@ -683,7 +907,7 @@ export default function App() {
           <HandoffBeam
             phase={beamPhase}
             analyser={audioAnalyser}
-            radius={44}
+            radius={40}
             reach={13}
             intensity={0.76}
             palette={mode === "web" ? "emerald" : "ember"}
@@ -734,7 +958,7 @@ export default function App() {
                 onClick={toggleVoiceInput}
                 title={isListening ? "Listening to microphone... Click to stop" : "Voice input"}
               >
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
                   <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
                   <line x1="12" y1="19" x2="12" y2="22" />
@@ -752,7 +976,7 @@ export default function App() {
                 {(isLaunchingWeb || isFetchingSuggestions) ? (
                   <div className="omega-btn-spinner" />
                 ) : (
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
                     <line x1="12" y1="19" x2="12" y2="5" />
                     <polyline points="5 12 12 5 19 12" />
                   </svg>
@@ -767,117 +991,187 @@ export default function App() {
               className="omega-dropdown-panel"
               onMouseDown={(e) => e.preventDefault()}
             >
-              <div className="results web-suggestions">
-                {mode === "web" ? (
-                  webSuggestions.map((item, i) => (
-                    <div
-                      key={(item.url || item.query || item.title) + i}
-                      className={`result-item ${i === selectedIndex ? "result-item--selected" : ""}`}
-                      onClick={() => {
-                        if (item.type === "app") {
-                          activateItem({
-                            id: item.id || `app_${item.title}`,
-                            title: item.title,
-                            type: "app",
-                            sub: item.sub || "Application",
-                            path: item.path,
-                            command: item.command,
-                            target: item.target,
-                          });
-                        } else {
-                          handleWebSearchSubmit(item);
-                        }
-                      }}
-                      onMouseEnter={() => {
-                        setSelectedIndex(i);
-                      }}
-                    >
-                    <div className={`result-icon ${iconClassFor(item.type)}`}>
-                      {renderIcon(item.type)}
-                    </div>
-                    <div className="result-text">
-                      <div className="result-title">
-                        {renderHighlightedSuggestion(item.title || item.query, userTypedWebQueryRef.current || query)}
-                      </div>
-                      {item.domain && (
-                        <div className="result-sub">{item.domain}</div>
-                      )}
-                      {item.sub && !item.domain && (
-                        <div className="result-sub">{item.sub}</div>
-                      )}
-                    </div>
-                    <div className={`result-kind ${badgeClassFor(item.type)}`}>
-                      {badgeLabelFor(item.type, "web")}
-                    </div>
-                    <div className="enter-hint">↵</div>
-                  </div>
-                ))
+              {workspaceViewConfig?.isOpen ? (
+                <WorkspaceView
+                  initialView={workspaceViewConfig.view}
+                  initialWorkspaceName={workspaceViewConfig.name}
+                  onClose={() => {
+                    setWorkspaceViewConfig(null);
+                    inputRef.current?.focus();
+                  }}
+                  showToast={showToast}
+                />
               ) : (
-                launcherResults.length > 0 ? (
-                  launcherResults.map((item, i) => (
-                    <div
-                      key={item.id + i}
-                      className={`result-item ${i === selectedIndex ? "result-item--selected" : ""}`}
-                      onClick={() => activateItem(item)}
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        activateItem(item);
-                      }}
-                      onMouseEnter={() => {
-                        setSelectedIndex(i);
-                      }}
-                    >
-                      <div className={`result-icon ${iconClassFor(item.type)}`}>
-                        {renderIcon(item.type)}
-                      </div>
-                      <div className="result-text">
-                        <div className="result-title">
-                          {renderHighlightedSuggestion(item.title, userTypedWebQueryRef.current || query)}
+                <>
+                  <div className="results web-suggestions">
+                    {mode === "web" ? (
+                      webSuggestions.map((item, i) => (
+                        <div
+                          key={(item.url || item.query || item.title) + i}
+                          className={`result-item ${i === selectedIndex ? "result-item--selected" : ""}`}
+                          onClick={() => {
+                            if (item.type === "app") {
+                              activateItem({
+                                id: item.id || `app_${item.title}`,
+                                title: item.title,
+                                type: "app",
+                                sub: item.sub || "Application",
+                                path: item.path,
+                                command: item.command,
+                                target: item.target,
+                              });
+                            } else {
+                              handleWebSearchSubmit(item);
+                            }
+                          }}
+                          onMouseEnter={() => {
+                            setSelectedIndex(i);
+                          }}
+                        >
+                          <div className={`result-icon ${iconClassFor(item.type)}`}>
+                            {renderIcon(item.type)}
+                          </div>
+                          <div className="result-text">
+                            <div className="result-title">
+                              {renderHighlightedSuggestion(item.title || item.query, userTypedWebQueryRef.current || query)}
+                            </div>
+                            {item.domain && (
+                              <div className="result-sub">{item.domain}</div>
+                            )}
+                            {item.sub && !item.domain && (
+                              <div className="result-sub">{item.sub}</div>
+                            )}
+                          </div>
+                          <div className={`result-kind ${badgeClassFor(item.type)}`}>
+                            {badgeLabelFor(item.type, "web")}
+                          </div>
+                          <div className="enter-hint">↵</div>
                         </div>
-                        {item.sub && (
-                          <div className="result-sub">{item.sub}</div>
-                        )}
-                      </div>
-                      <div className={`result-kind ${badgeClassFor(item.type)}`}>
-                        {badgeLabelFor(item.type, "launcher")}
-                      </div>
-                      <div className="enter-hint">↵</div>
-                    </div>
-                  ))
-                ) : (
-                  <div className="omega-empty-state">
-                    <div className="omega-empty-title">
-                      {backendUp ? "No local results found" : "Omega backend offline"}
-                    </div>
-                    <div className="omega-empty-sub">
-                      {backendUp
-                        ? `No local files, folders, applications, or commands matched "${query}"`
-                        : "Connecting to local desktop search service on port 8000..."}
-                    </div>
+                      ))
+                    ) : (
+                      launcherResults.length > 0 ? (
+                        launcherResults.map((item, i) => (
+                          <div
+                            key={item.id + i}
+                            className={`result-item ${i === selectedIndex ? "result-item--selected" : ""}`}
+                            onClick={() => activateItem(item)}
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              activateItem(item);
+                            }}
+                            onMouseEnter={() => {
+                              setSelectedIndex(i);
+                            }}
+                          >
+                            <div className={`result-icon ${iconClassFor(item.type)}`}>
+                              {renderIcon(item.type)}
+                            </div>
+                            <div className="result-text">
+                              <div className="result-title">
+                                {renderHighlightedSuggestion(item.title, userTypedWebQueryRef.current || query)}
+                              </div>
+                              {item.sub && (
+                                <div className="result-sub">{item.sub}</div>
+                              )}
+                            </div>
+                            {item.type === "file" && (item.path || item.target) && (
+                              <div
+                                className="result-action-chips"
+                                onClick={(e) => e.stopPropagation()}
+                                onMouseDown={(e) => e.stopPropagation()}
+                              >
+                                <button
+                                  type="button"
+                                  className="result-action-chip"
+                                  title={`Summarize ${item.title} with local AI`}
+                                  onClick={() => startFileAnalysis(item, "summarize")}
+                                >
+                                  ✦ Summarize
+                                </button>
+                                <button
+                                  type="button"
+                                  className="result-action-chip"
+                                  title={`Explain ${item.title} with local AI`}
+                                  onClick={() => startFileAnalysis(item, "explain")}
+                                >
+                                  ✦ Explain
+                                </button>
+                              </div>
+                            )}
+                            {item.type === "workspace" && (
+                              <div
+                                className="result-action-chips"
+                                onClick={(e) => e.stopPropagation()}
+                                onMouseDown={(e) => e.stopPropagation()}
+                              >
+                                <button
+                                  type="button"
+                                  className="result-action-chip"
+                                  title={`Restore ${item.title}`}
+                                  onClick={() => {
+                                    setWorkspaceViewConfig({
+                                      isOpen: true,
+                                      view: "progress",
+                                      name: item.target || item.title,
+                                    });
+                                  }}
+                                >
+                                  ▶ Restore
+                                </button>
+                                <button
+                                  type="button"
+                                  className="result-action-chip"
+                                  title="Manage workspaces"
+                                  onClick={() => {
+                                    setWorkspaceViewConfig({ isOpen: true, view: "list" });
+                                  }}
+                                >
+                                  ⚙ Manage
+                                </button>
+                              </div>
+                            )}
+                            <div className={`result-kind ${badgeClassFor(item.type)}`}>
+                              {badgeLabelFor(item.type, "launcher")}
+                            </div>
+                            <div className="enter-hint">↵</div>
+                          </div>
+                        ))
+                      ) : (
+                        <div className="omega-empty-state">
+                          <div className="omega-empty-title">
+                            {backendUp ? "No local results found" : "Omega backend offline"}
+                          </div>
+                          <div className="omega-empty-sub">
+                            {backendUp
+                              ? `No local files, folders, applications, or commands matched "${query}"`
+                              : "Connecting to local desktop search service on port 8000..."}
+                          </div>
+                        </div>
+                      )
+                    )}
                   </div>
-                )
-              )}
-              </div>
 
-              {/* ─── FOOTER ─── */}
-              <div className="footer">
-                <span>
-                  <span className={`dot ${backendUp ? "dot--ok" : "dot--down"}`} />
-                  {backendUp ? (mode === "web" ? "Google Search" : "Omega local") : "backend offline"}
-                </span>
-                <span className="spacer" />
-                <span><span className="kbd">↑↓</span>navigate</span>
-                {mode === "web" && inlineSuffix && <span><span className="kbd">Tab</span>autocomplete</span>}
-                <span><span className="kbd">↵</span>{mode === "web" ? "open / search" : "open"}</span>
-                <span><span className="kbd">Esc</span>close</span>
-              </div>
+                  {/* ─── FOOTER ─── */}
+                  <div className="footer">
+                    <span>
+                      <span className={`dot ${backendUp ? "dot--ok" : "dot--down"}`} />
+                      {backendUp ? (mode === "web" ? "Google Search" : "Omega local") : "backend offline"}
+                    </span>
+                    <span className="spacer" />
+                    <span><span className="kbd">↑↓</span>navigate</span>
+                    {mode === "web" && inlineSuffix && <span><span className="kbd">Tab</span>autocomplete</span>}
+                    <span><span className="kbd">↵</span>{mode === "web" ? "open / search" : "open"}</span>
+                    <span><span className="kbd">Esc</span>close</span>
+                  </div>
+                </>
+              )}
             </div>
           )}
         </div>
       )}
       {toast && (
-        <div className="toast">{toast}</div>
+        <div className="toast" style={{ whiteSpace: "pre-line", textAlign: "left", maxWidth: "90vw" }}>{toast}</div>
       )}
     </div>
   );

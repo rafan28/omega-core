@@ -32,6 +32,17 @@ def open_path(path):
         return {"success": False, "error": "No path provided", "reversible": False}
     clean_path = str(path).strip().strip('"\'')
     norm = os.path.normpath(os.path.expanduser(clean_path))
+
+    # If target is a .lnk shortcut, resolve its real target
+    if norm.lower().endswith(".lnk"):
+        try:
+            from omega.search.service import _resolve_lnk
+            info = _resolve_lnk(norm)
+            if info and info.get("target") and os.path.exists(info["target"]):
+                norm = os.path.normpath(info["target"])
+        except Exception:
+            pass
+
     if not os.path.exists(norm):
         return {"success": False, "error": f"Path not found: {norm}", "reversible": False}
     try:

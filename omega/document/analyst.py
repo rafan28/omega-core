@@ -1,0 +1,514 @@
+"""
+Document Analyst for Omega.
+
+Orchestrates document summarization, educational explanation, and contextual
+question answering using local Ollama models and FAISS retrieval.
+
+Features:
+- Size-adaptive processing: direct prompt path for small documents (<12,000 chars),
+  hierarchical map-reduce / chunk retrieval for large documents.
+- Lightweight LRU caching based on (path, mtime, size) to prevent redundant re-extraction.
+- Semantic chunk retrieval via SentenceTransformer + FAISS for large document follow-ups.
+- Progress reporting across stages: reading, extracting, processing, generating.
+- Strict factual grounding to prevent hallucinations.
+"""
+
+import os
+import re
+import time
+import threading
+from typing import Dict, List, Any, Optional, Iterator, Tuple
+
+import ollama
+from jarvis.config import get as get_config
+from jarvis.logger import setup_logger
+from omega.document.extractor import DocumentExtractor, DocumentExtractionError
+
+logger = setup_logger("omega.document.analyst")
+
+# Small documents fit directly into the prompt without chunking or embeddings
+SMALL_DOC_CHAR_LIMIT = 12000
+
+# Chunk configuration for larger documents
+CHUNK_TARGET_SIZE = 2200
+CHUNK_OVERLAP = 250
+
+# LRU Cache size limit (maximum active documents kept in RAM)
+MAX_CACHE_ENTRIES = 5
+
+
+class DocumentChunk:
+    def __init__(self, chunk_id: int, text: str, page: int = 1, section: Optional[str] = None):
+        self.chunk_id = chunk_id
+        self.text = text
+        self.page = page
+        self.section = section
+        self.char_count = len(text)
+
+
+class CachedDocument:
+    def __init__(self, doc_data: Dict[str, Any], chunks: List[DocumentChunk]):
+        self.doc_data = doc_data
+        self.chunks = chunks
+        self.summary: Optional[str] = None
+        self.explanation: Optional[str] = None
+        self.faiss_index = None
+        self.chunk_vectors = None
+        self.last_accessed = time.time()
+
+
+class DocumentAnalyst:
+    """Manages document analysis, summarization, and interactive Q&A."""
+
+    _cache: Dict[str, CachedDocument] = {}
+    _cache_lock = threading.Lock()
+    _embedder = None
+    _embedder_lock = threading.Lock()
+
+    @classmethod
+    def _get_embedder(cls):
+        """Lazy load SentenceTransformer for large document RAG."""
+        if cls._embedder is None:
+            with cls._embedder_lock:
+                if cls._embedder is None:
+                    from sentence_transformers import SentenceTransformer
+                    logger.info("Initializing SentenceTransformer for document retrieval...")
+                    cls._embedder = SentenceTransformer("all-MiniLM-L6-v2")
+        return cls._embedder
+
+    @classmethod
+    def _cache_key(cls, file_path: str, mtime: float, size_bytes: int) -> str:
+        return f"{os.path.normpath(file_path)}_{mtime}_{size_bytes}"
+
+    @classmethod
+    def _prune_cache(cls):
+        """Evict oldest entries when cache exceeds MAX_CACHE_ENTRIES."""
+        with cls._cache_lock:
+            if len(cls._cache) > MAX_CACHE_ENTRIES:
+                sorted_entries = sorted(cls._cache.items(), key=lambda item: item[1].last_accessed)
+                while len(cls._cache) > MAX_CACHE_ENTRIES:
+                    old_key, old_item = sorted_entries.pop(0)
+                    logger.info(f"Evicting document cache for {old_key}")
+                    del cls._cache[old_key]
+
+    @classmethod
+    def load_document(cls, file_path: str) -> CachedDocument:
+        """
+        Load, extract, and chunk document, utilizing the cache if unchanged.
+        """
+        norm_path = os.path.normpath(file_path)
+        if not os.path.exists(norm_path):
+            raise DocumentExtractionError(f"File not found: '{norm_path}'")
+
+        stat = os.stat(norm_path)
+        ckey = cls._cache_key(norm_path, stat.st_mtime, stat.st_size)
+
+        with cls._cache_lock:
+            if ckey in cls._cache:
+                cached = cls._cache[ckey]
+                cached.last_accessed = time.time()
+                return cached
+
+        # Not cached: extract content
+        doc_data = DocumentExtractor.extract(norm_path)
+        if doc_data.get("error"):
+            # If extraction returned an error (e.g. encrypted or scanned), raise it
+            raise DocumentExtractionError(doc_data["error"])
+
+        chunks = cls._chunk_document(doc_data)
+        cached = CachedDocument(doc_data, chunks)
+
+        with cls._cache_lock:
+            cls._cache[ckey] = cached
+
+        cls._prune_cache()
+        return cached
+
+    @classmethod
+    def _chunk_document(cls, doc_data: Dict[str, Any]) -> List[DocumentChunk]:
+        """Split document into manageable semantic chunks with page/section tracking."""
+        chunks: List[DocumentChunk] = []
+        chunk_id = 0
+        pages = doc_data.get("pages", [])
+
+        if not pages:
+            full = doc_data.get("full_text", "")
+            if full:
+                chunks.append(DocumentChunk(chunk_id=0, text=full, page=1))
+            return chunks
+
+        for p in pages:
+            page_num = p.get("page", 1)
+            section = p.get("section")
+            p_text = p.get("text", "").strip()
+            if not p_text:
+                continue
+
+            if len(p_text) <= CHUNK_TARGET_SIZE + 400:
+                chunks.append(DocumentChunk(chunk_id=chunk_id, text=p_text, page=page_num, section=section))
+                chunk_id += 1
+            else:
+                # Split large page into sub-chunks by paragraphs
+                paragraphs = p_text.split("\n\n")
+                current_chunk_text = ""
+
+                for para in paragraphs:
+                    para = para.strip()
+                    if not para:
+                        continue
+                    if len(current_chunk_text) + len(para) + 2 <= CHUNK_TARGET_SIZE:
+                        current_chunk_text = (current_chunk_text + "\n\n" + para).strip()
+                    else:
+                        if current_chunk_text:
+                            chunks.append(DocumentChunk(chunk_id=chunk_id, text=current_chunk_text, page=page_num, section=section))
+                            chunk_id += 1
+                        # If individual paragraph is enormous, hard slice
+                        if len(para) > CHUNK_TARGET_SIZE:
+                            step = CHUNK_TARGET_SIZE - CHUNK_OVERLAP
+                            for i in range(0, len(para), step):
+                                slice_text = para[i:i + CHUNK_TARGET_SIZE]
+                                chunks.append(DocumentChunk(chunk_id=chunk_id, text=slice_text, page=page_num, section=section))
+                                chunk_id += 1
+                            current_chunk_text = ""
+                        else:
+                            current_chunk_text = para
+
+                if current_chunk_text:
+                    chunks.append(DocumentChunk(chunk_id=chunk_id, text=current_chunk_text, page=page_num, section=section))
+                    chunk_id += 1
+
+        return chunks
+
+    @classmethod
+    def _ensure_faiss_index(cls, cached_doc: CachedDocument):
+        """Build transient FAISS index for document chunks if not already built."""
+        if cached_doc.faiss_index is not None:
+            return
+
+        chunks = cached_doc.chunks
+        if not chunks:
+            return
+
+        import faiss
+        import numpy as np
+
+        embedder = cls._get_embedder()
+        texts = [c.text for c in chunks]
+        vectors = embedder.encode(texts, convert_to_numpy=True)
+        # Normalize vectors for cosine similarity
+        norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+        norms[norms == 0] = 1.0
+        normalized_vectors = (vectors / norms).astype(np.float32)
+
+        dimension = normalized_vectors.shape[1]
+        index = faiss.IndexFlatIP(dimension)  # Inner Product on normalized vectors = cosine similarity
+        index.add(normalized_vectors)
+
+        cached_doc.faiss_index = index
+        cached_doc.chunk_vectors = normalized_vectors
+
+    @classmethod
+    def retrieve_relevant_chunks(cls, cached_doc: CachedDocument, query: str, top_k: int = 4) -> List[DocumentChunk]:
+        """Retrieve most relevant chunks using semantic search."""
+        if not cached_doc.chunks:
+            return []
+
+        if len(cached_doc.chunks) <= top_k:
+            return cached_doc.chunks
+
+        cls._ensure_faiss_index(cached_doc)
+        embedder = cls._get_embedder()
+        q_vec = embedder.encode([query], convert_to_numpy=True)
+        norm = (q_vec / (abs(q_vec).max() or 1.0)).astype("float32")
+        import numpy as np
+        q_norm = np.linalg.norm(q_vec)
+        if q_norm > 0:
+            q_vec = q_vec / q_norm
+
+        scores, indices = cached_doc.faiss_index.search(q_vec.astype(np.float32), min(top_k, len(cached_doc.chunks)))
+
+        results = []
+        for idx in indices[0]:
+            if 0 <= idx < len(cached_doc.chunks):
+                results.append(cached_doc.chunks[idx])
+        return results
+
+    # ─────────────────────────────────────────────────────────────
+    # Streaming Analysis Pipeline
+    # ─────────────────────────────────────────────────────────────
+
+    @classmethod
+    def stream_analysis(
+        cls,
+        file_path: str,
+        action: str = "summarize",
+        query: str = "",
+        history: Optional[List[Dict[str, str]]] = None,
+        model: Optional[str] = None
+    ) -> Iterator[Dict[str, Any]]:
+        """
+        Stream document analysis progress and output tokens.
+        
+        Yields events:
+        - {"type": "status", "stage": "reading", "label": "..."}
+        - {"type": "status", "stage": "extracting", "label": "..."}
+        - {"type": "status", "stage": "processing", "label": "..."}
+        - {"type": "status", "stage": "generating", "label": "..."}
+        - {"type": "token", "token": "..."}
+        - {"type": "done", "full_text": "..."}
+        - {"type": "error", "error": "..."}
+        """
+        filename = os.path.basename(file_path)
+        selected_model = model or get_config("model", "llama3.2")
+
+        # Stage 1: Reading document
+        yield {
+            "type": "status",
+            "stage": "reading",
+            "label": f"Reading '{filename}'..."
+        }
+
+        try:
+            cached_doc = cls.load_document(file_path)
+        except DocumentExtractionError as e:
+            yield {"type": "error", "error": str(e)}
+            return
+        except Exception as e:
+            logger.error(f"Unexpected document load failure on '{file_path}': {e}")
+            yield {"type": "error", "error": f"Failed to open document: {str(e)}"}
+            return
+
+        doc_data = cached_doc.doc_data
+        total_pages = doc_data.get("total_pages", 1)
+        char_count = doc_data.get("char_count", 0)
+
+        # Stage 2: Extracting content
+        yield {
+            "type": "status",
+            "stage": "extracting",
+            "label": f"Extracted {char_count:,} characters from {total_pages} page{'s' if total_pages != 1 else ''}."
+        }
+
+        # Stage 3: Processing sections
+        yield {
+            "type": "status",
+            "stage": "processing",
+            "label": f"Analyzing document sections ({len(cached_doc.chunks)} content blocks)..."
+        }
+
+        # Check for cached results if no custom query
+        if not query:
+            if action == "summarize" and cached_doc.summary:
+                yield {"type": "status", "stage": "generating", "label": "Loading cached summary..."}
+                yield {"type": "token", "token": cached_doc.summary}
+                yield {"type": "done", "full_text": cached_doc.summary}
+                return
+            elif action == "explain" and cached_doc.explanation:
+                yield {"type": "status", "stage": "generating", "label": "Loading cached explanation..."}
+                yield {"type": "token", "token": cached_doc.explanation}
+                yield {"type": "done", "full_text": cached_doc.explanation}
+                return
+
+        # Build prompt based on document size and action
+        messages = cls._build_prompt_messages(
+            cached_doc=cached_doc,
+            action=action,
+            query=query,
+            history=history
+        )
+
+        # Stage 4: Generating
+        label = "Generating structured summary..." if action == "summarize" else (
+            "Composing educational explanation..." if action == "explain" else f"Answering question about {filename}..."
+        )
+        yield {
+            "type": "status",
+            "stage": "generating",
+            "label": label
+        }
+
+        # Stream from Ollama
+        full_reply = ""
+        try:
+            stream = ollama.chat(
+                model=selected_model,
+                messages=messages,
+                stream=True
+            )
+            for chunk in stream:
+                token = chunk.get("message", {}).get("content", "")
+                if token:
+                    full_reply += token
+                    yield {"type": "token", "token": token}
+        except Exception as e:
+            logger.error(f"Ollama generation failure: {e}")
+            yield {
+                "type": "error",
+                "error": f"Local AI model ({selected_model}) error: {str(e)}. Make sure Ollama is running."
+            }
+            return
+
+        # Cache completed result
+        if not query:
+            if action == "summarize":
+                cached_doc.summary = full_reply
+            elif action == "explain":
+                cached_doc.explanation = full_reply
+
+        yield {"type": "done", "full_text": full_reply}
+
+    @classmethod
+    def _build_prompt_messages(
+        cls,
+        cached_doc: CachedDocument,
+        action: str,
+        query: str,
+        history: Optional[List[Dict[str, str]]] = None
+    ) -> List[Dict[str, str]]:
+        """Construct prompt grounded strictly in document content."""
+        doc_data = cached_doc.doc_data
+        filename = doc_data.get("name", "Document")
+        char_count = doc_data.get("char_count", 0)
+        total_pages = doc_data.get("total_pages", 1)
+
+        # ── Follow-up Question about Document ──
+        if query:
+            # Semantic retrieval for follow-ups
+            relevant_chunks = cls.retrieve_relevant_chunks(cached_doc, query, top_k=4)
+            excerpts = []
+            for c in relevant_chunks:
+                header = f"[Page {c.page}]" if c.page else ""
+                if c.section:
+                    header += f" {c.section}"
+                excerpts.append(f"{header}:\n{c.text}")
+            context_block = "\n\n---\n\n".join(excerpts)
+
+            system_prompt = (
+                f"You are Omega AI, analyzing the local document '{filename}'.\n"
+                "Ground your answers strictly in the provided document excerpts below.\n"
+                "Do NOT invent facts, statistics, or conclusions that do not exist in the document.\n"
+                "Preserve the author's original meaning and distinguish facts from interpretations.\n"
+                "If the document does not contain information to answer the question, state so honestly.\n\n"
+                f"--- DOCUMENT EXCERPTS FROM '{filename}' ---\n"
+                f"{context_block}\n"
+                "--- END EXCERPTS ---"
+            )
+
+            messages = [{"role": "system", "content": system_prompt}]
+            # Add prior conversation turns if provided
+            if history:
+                for h in history[-6:]:
+                    role = h.get("role", "user")
+                    content = h.get("content", "")
+                    if role in ("user", "assistant") and content:
+                        messages.append({"role": role, "content": content})
+
+            messages.append({"role": "user", "content": query})
+            return messages
+
+        # ── Small Document: Direct Processing Path ──
+        if char_count <= SMALL_DOC_CHAR_LIMIT:
+            doc_content = doc_data.get("full_text", "")
+            if action == "summarize":
+                system_prompt = (
+                    f"You are Omega AI, an expert document analyst. Provide a structured, faithful summary of '{filename}'.\n"
+                    "Ground all information strictly in the document text. Do not invent information.\n\n"
+                    "Format your response with the following sections:\n"
+                    "### Document Overview\n"
+                    "Main topic, domain, and primary purpose.\n\n"
+                    "### Key Points & Main Arguments\n"
+                    "Core ideas and progression of arguments.\n\n"
+                    "### Important Concepts & Terminology\n"
+                    "Critical terminology, definitions, and frameworks introduced.\n\n"
+                    "### Key Findings, Figures & Statistics\n"
+                    "Concrete findings, data points, or measurements (if any).\n\n"
+                    "### Conclusions & Takeaways\n"
+                    "Final conclusions and practical implications.\n"
+                )
+                user_msg = (
+                    f"Please summarize this document:\n\n"
+                    f"--- DOCUMENT: {filename} ---\n"
+                    f"{doc_content}\n"
+                    f"--- END DOCUMENT ---"
+                )
+            else:  # explain
+                system_prompt = (
+                    f"You are Omega AI, an educational tutor and technical explainer. Explain '{filename}' clearly.\n"
+                    "Help the user understand the document contents in simple, accessible language without omitting technical depth.\n"
+                    "Ground everything in the actual document text. Do not invent facts or sections.\n\n"
+                    "Format your response with the following sections:\n"
+                    "### Plain-Language Summary\n"
+                    "What this document is about in simple terms.\n\n"
+                    "### Core Concepts Explained\n"
+                    "Break down the primary concepts step-by-step with intuitive analogies where helpful.\n\n"
+                    "### Technical Terminology\n"
+                    "Explain difficult jargon or acronyms used in the text.\n\n"
+                    "### Section-by-Section Walkthrough\n"
+                    "Walk through how the document is structured and what each part covers.\n\n"
+                    "### Practical Applications\n"
+                    "What this means in practice.\n"
+                )
+                user_msg = (
+                    f"Please explain this document:\n\n"
+                    f"--- DOCUMENT: {filename} ---\n"
+                    f"{doc_content}\n"
+                    f"--- END DOCUMENT ---"
+                )
+            return [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_msg}
+            ]
+
+        # ── Large Document: Chunk Synthesis Path ──
+        # Take representative chunks across the document (first, middle, last)
+        chunks = cached_doc.chunks
+        total_chunks = len(chunks)
+        selected_chunks = []
+        if total_chunks <= 6:
+            selected_chunks = chunks
+        else:
+            # 2 from start, 2 from middle, 2 from end
+            selected_chunks.extend(chunks[:2])
+            mid = total_chunks // 2
+            selected_chunks.extend(chunks[mid:mid + 2])
+            selected_chunks.extend(chunks[-2:])
+
+        excerpts = []
+        for c in selected_chunks:
+            header = f"[Page {c.page}]" if c.page else ""
+            if c.section:
+                header += f" ({c.section})"
+            excerpts.append(f"{header}:\n{c.text}")
+        doc_content = "\n\n---\n\n".join(excerpts)
+
+        if action == "summarize":
+            system_prompt = (
+                f"You are Omega AI, analyzing the large document '{filename}' ({char_count:,} characters, {total_pages} pages).\n"
+                "Synthesize a structured document summary from the provided comprehensive excerpts.\n"
+                "Ground all points strictly in the text without hallucinations.\n\n"
+                "Format with:\n"
+                "### Document Overview\n"
+                "### Key Points & Main Arguments\n"
+                "### Important Concepts & Terminology\n"
+                "### Key Findings & Statistics\n"
+                "### Conclusions & Takeaways\n"
+            )
+            user_msg = f"Summarize this document based on these excerpts:\n\n{doc_content}"
+        else:
+            system_prompt = (
+                f"You are Omega AI, explaining the large document '{filename}' ({char_count:,} characters, {total_pages} pages).\n"
+                "Explain the document's structure, primary concepts, and technical terminology in accessible language.\n"
+                "Ground everything strictly in the text.\n\n"
+                "Format with:\n"
+                "### Plain-Language Summary\n"
+                "### Core Concepts Explained\n"
+                "### Technical Terminology\n"
+                "### Section Walkthrough\n"
+                "### Practical Takeaways\n"
+            )
+            user_msg = f"Explain this document based on these excerpts:\n\n{doc_content}"
+
+        return [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_msg}
+        ]

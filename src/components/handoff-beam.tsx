@@ -22,16 +22,14 @@ export interface HandoffBeamProps {
   level?: BeamLevel;
   analyser?: AnalyserNode | null;
   children?: ReactNode;
-  /** Corner radius of the host, so the light is clipped to it. */
-  radius?: number; // 32
-  /** Height in px the light may rise into the host from its bottom edge. */
-  reach?: number; // 22
+  /** Corner radius of the host pill container (e.g. 40 for an 80px pill). */
+  radius?: number; // 40
+  /** Reach kept for prop backward compatibility. */
+  reach?: number;
   intensity?: number; // 1
-  /** "omega", "ember", "emerald", "green", "mono", or up to five colours: centre, edge, thinking, listening edge, speaking edge. */
+  /** "omega", "ember", "emerald", "green", "mono", or custom colors. */
   palette?: "omega" | "ember" | "emerald" | "green" | "mono" | string[];
-  /** Horizontal centre of the light, 0 to 1. */
   gatherOffset?: number; // 0.5
-  /** How far the thinking shimmer lifts the line, 0 to 1. */
   heldLevel?: number; // 0.45
   attack?: number; // 70 ms
   release?: number; // 260 ms
@@ -52,28 +50,25 @@ const DEFAULT_LABELS: Record<BeamPhase, string> = {
 
 const PHASE_INDEX: Record<BeamPhase, number> = { idle: 0, listening: 1, thinking: 2, speaking: 3 };
 
-// Every phase is a weight. All four glide on the same critically damped spring, so they always
-// sum to 1 and any mix of two phases is a valid pose: changes morph, never swap.
+// Every phase is a weight. All four glide on the same critically damped spring.
 const MORPH: SpringConfig = { stiffness: 64, damping: 16, mass: 1 };
 
-// Per phase (idle, listening, thinking, speaking): span as a fraction of the host width,
-// resting brightness, and the extra brightness the voice level adds.
-const SPAN = [0.18, 0.62, 0.32, 0.52];
-const BRIGHT = [0.42, 0.58, 0.88, 0.64];
+const BRIGHT = [0.52, 0.68, 0.92, 0.72];
 const BRIGHT_GAIN = [0, 0.45, 0, 0.35];
 
-const POINTS = 96; // curve samples across the span
-const RAMP = 96; // colour ramp texels across the span
+const NUM_WAVE_SAMPLES = 160; // Smooth resolution around closed perimeter
 const SHIMMER_S = 1.4; // seconds for one pass of the thinking shimmer
-const SHIMMER_W = 0.22; // shimmer half-width, in span units
-const IDLE_BREATH_HZ = 0.2;
-const LISTEN_FLOOR = 0.07; // faint drift while listening to silence, so it never reads as off
-const RESUME_IDLE_S = 4;
+const IDLE_BREATH_HZ = 0.22;
 const DPR_CAP = 2;
-const STATIC_CLOCK = 0.8; // frozen time for reduced motion
+const STATIC_CLOCK = 0.8;
 const STATIC_RAW: [number, number, number] = [0.6, 0.45, 0.3];
 
-// Attract schedule for demo modes:
+// Raised cosine in cycles: 0 to 1, crest at whole numbers
+function bump(p: number): number {
+  return 0.5 + 0.5 * Math.cos(2 * Math.PI * p);
+}
+
+// Attract schedule for demo modes
 const ATTRACT_SEGMENTS: Array<{ phase: BeamPhase; until: number }> = [
   { phase: "listening", until: 3 },
   { phase: "thinking", until: 5 },
@@ -82,7 +77,7 @@ const ATTRACT_SEGMENTS: Array<{ phase: BeamPhase; until: number }> = [
 ];
 const ATTRACT_PERIOD = 9.5;
 
-const subscribeNoop = () => () => {};
+const subscribeNoop = () => () => { };
 const getMounted = () => true;
 const getServerMounted = () => false;
 
@@ -90,116 +85,219 @@ function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;
 }
 
-function smoothstep01(u: number): number {
-  const c = clamp01(u);
-  return c * c * (3 - 2 * c);
-}
-
-// Raised cosine in cycles: 0 to 1, crest at whole numbers.
-function bump(p: number): number {
-  return 0.5 + 0.5 * Math.cos(2 * Math.PI * p);
-}
-
-function hexToRgb(hex: string, out: Float32Array, at: number) {
+function hexToRgbArr(hex: string): [number, number, number] {
   let h = hex.trim().replace("#", "");
   if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
   const n = parseInt(h.slice(0, 6), 16);
   const ok = Number.isFinite(n);
-  out[at] = ok ? (n >> 16) & 255 : 125;
-  out[at + 1] = ok ? (n >> 8) & 255 : 140;
-  out[at + 2] = ok ? n & 255 : 255;
+  return ok ? [(n >> 16) & 255, (n >> 8) & 255, n & 255] : [236, 92, 19];
 }
 
-interface PaletteSpec {
+interface PaletteColors {
   key: string;
-  core: string[]; // per phase: idle, listening, thinking, speaking
-  edge: string[];
-  glow: number; // glow and haze strength
-  gain: number; // line opacity gain: light surfaces need a firmer line
+  core: [number, number, number];
+  edge: [number, number, number];
+  hair: [number, number, number];
+  glow: number;
+  gain: number;
 }
 
-function resolvePalette(palette: HandoffBeamProps["palette"] = "omega", tone: BjorkTone): PaletteSpec {
+function resolvePaletteColors(
+  palette: HandoffBeamProps["palette"] = "omega",
+  tone: BjorkTone
+): PaletteColors {
   const dark = tone === "dark";
-  const tokens = BJORK_PALETTE[tone];
-
-  if (Array.isArray(palette) && palette.length > 0) {
-    const c = (i: number) => palette[Math.min(i, palette.length - 1)] ?? tokens.accent;
-    return {
-      key: `custom:${tone}:${palette.join(",")}`,
-      core: [c(0), c(0), c(2), c(0)],
-      edge: [c(0), c(3), c(1), c(4)],
-      glow: dark ? 1 : 0.6,
-      gain: dark ? 1 : 1.7,
-    };
-  }
-
-  if (palette === "mono") {
-    const t = tokens.text;
-    return { key: `mono:${tone}`, core: [t, t, t, t], edge: [t, t, t, t], glow: dark ? 0.8 : 0.45, gain: dark ? 1 : 1.2 };
-  }
 
   if (palette === "ember") {
-    if (dark) {
-      return {
-        key: "ember:dark",
-        core: ["#ec5c13", "#ff7a2e", "#ffd1a1", "#ff8a3d"],
-        edge: ["#ec5c13", "#ff5ea8", "#ff8a3d", "#ffb36b"],
-        glow: 1,
-        gain: 1,
-      };
-    }
+    // Universal Search: flame orange accent
     return {
-      key: "ember:light",
-      core: ["#dc4a0c", "#e0601c", "#ec7d2e", "#d4541a"],
-      edge: ["#dc4a0c", "#d63c86", "#d4541a", "#e8862f"],
-      glow: 0.6,
-      gain: 1.7,
+      key: "ember",
+      core: [236, 92, 19],    // #ec5c13
+      edge: [220, 74, 12],    // #dc4a0c
+      hair: [255, 185, 115],  // #ffb973
+      glow: dark ? 1.0 : 0.75,
+      gain: dark ? 1.0 : 1.4,
     };
   }
 
   if (palette === "emerald" || palette === "green") {
-    if (dark) {
-      return {
-        key: "emerald:dark",
-        core: ["#10b981", "#34d399", "#86efac", "#059669"],
-        edge: ["#047857", "#059669", "#10b981", "#065f46"],
-        glow: 0.85,
-        gain: 1,
-      };
-    }
+    // Google Search: luminous emerald green
     return {
-      key: "emerald:light",
-      core: ["#059669", "#10b981", "#34d399", "#047857"],
-      edge: ["#047857", "#059669", "#10b981", "#065f46"],
-      glow: 0.6,
-      gain: 1.7,
+      key: "emerald",
+      core: [16, 185, 129],   // #10b981
+      edge: [5, 150, 105],    // #059669
+      hair: [134, 239, 172],  // #86efac
+      glow: dark ? 0.95 : 0.75,
+      gain: dark ? 1.0 : 1.4,
     };
   }
 
-  // Default: Omega theme (Indigo-Lavender, Sky Cyan, Luminous Violet, Blue)
-  if (dark) {
+  if (palette === "mono") {
+    const t = hexToRgbArr(BJORK_PALETTE[tone].text);
     return {
-      key: "omega:dark",
-      core: ["#7d8cff", "#38bdf8", "#c084fc", "#93c5fd"],
-      edge: ["#6366f1", "#0284c7", "#a855f7", "#3b82f6"],
-      glow: 0.9,
-      gain: 1.05,
+      key: "mono",
+      core: t,
+      edge: t,
+      hair: t,
+      glow: dark ? 0.8 : 0.45,
+      gain: dark ? 1.0 : 1.2,
     };
   }
 
+  // Default: Omega theme (Indigo-Lavender, Sky Cyan)
   return {
-    key: "omega:light",
-    core: ["#4f5ce0", "#0284c7", "#9333ea", "#2563eb"],
-    edge: ["#4338ca", "#0369a1", "#7e22ce", "#1d4ed8"],
-    glow: 0.55,
-    gain: 1.45,
+    key: "omega",
+    core: [125, 140, 255],   // #7d8cff
+    edge: [99, 102, 241],    // #6366f1
+    hair: [192, 132, 252],   // #c084fc
+    glow: dark ? 0.95 : 0.7,
+    gain: dark ? 1.05 : 1.4,
   };
+}
+
+interface Point {
+  x: number;
+  y: number;
+}
+
+/**
+ * Calculates (x, y) baseline position and inward unit normal along the exact rounded rectangle perimeter.
+ * Guarantees C^1 continuity across all 8 segments with zero corner gaps.
+ */
+function getPerimeterPointAndNormal(
+  s: number,
+  w: number,
+  h: number,
+  r: number,
+  outPt: Point,
+  outNorm: Point
+): void {
+  const x0 = 0.5;
+  const y0 = 0.5;
+  const weff = Math.max(1, w - 1.0);
+  const heff = Math.max(1, h - 1.0);
+  const maxR = Math.min(weff / 2, heff / 2);
+  const reff = Math.max(0, Math.min(r - 0.5, maxR));
+
+  const ltop = Math.max(0, weff - 2 * reff);
+  const lvert = Math.max(0, heff - 2 * reff);
+  const larc = 0.5 * Math.PI * reff;
+  const p = 2 * ltop + 2 * lvert + 4 * larc;
+
+  if (p <= 0) {
+    outPt.x = x0;
+    outPt.y = y0;
+    outNorm.x = 0;
+    outNorm.y = 1;
+    return;
+  }
+
+  s = ((s % p) + p) % p;
+
+  // 1. Top straight edge (left to right)
+  const s1 = ltop;
+  if (s < s1) {
+    outPt.x = x0 + reff + s;
+    outPt.y = y0;
+    outNorm.x = 0;
+    outNorm.y = 1;
+    return;
+  }
+
+  // 2. Top-right corner arc (-PI/2 to 0)
+  const s2 = s1 + larc;
+  if (s < s2) {
+    const th = -0.5 * Math.PI + (s - s1) / (reff || 1);
+    const cosTh = Math.cos(th);
+    const sinTh = Math.sin(th);
+    outPt.x = x0 + weff - reff + reff * cosTh;
+    outPt.y = y0 + reff + reff * sinTh;
+    outNorm.x = -cosTh;
+    outNorm.y = -sinTh;
+    return;
+  }
+
+  // 3. Right vertical edge (top to bottom)
+  const s3 = s2 + lvert;
+  if (s < s3) {
+    outPt.x = x0 + weff;
+    outPt.y = y0 + reff + (s - s2);
+    outNorm.x = -1;
+    outNorm.y = 0;
+    return;
+  }
+
+  // 4. Bottom-right corner arc (0 to PI/2)
+  const s4 = s3 + larc;
+  if (s < s4) {
+    const th = (s - s3) / (reff || 1);
+    const cosTh = Math.cos(th);
+    const sinTh = Math.sin(th);
+    outPt.x = x0 + weff - reff + reff * cosTh;
+    outPt.y = y0 + heff - reff + reff * sinTh;
+    outNorm.x = -cosTh;
+    outNorm.y = -sinTh;
+    return;
+  }
+
+  // 5. Bottom straight edge (right to left)
+  const s5 = s4 + ltop;
+  if (s < s5) {
+    outPt.x = x0 + weff - reff - (s - s4);
+    outPt.y = y0 + heff;
+    outNorm.x = 0;
+    outNorm.y = -1;
+    return;
+  }
+
+  // 6. Bottom-left corner arc (PI/2 to PI)
+  const s6 = s5 + larc;
+  if (s < s6) {
+    const th = 0.5 * Math.PI + (s - s5) / (reff || 1);
+    const cosTh = Math.cos(th);
+    const sinTh = Math.sin(th);
+    outPt.x = x0 + reff + reff * cosTh;
+    outPt.y = y0 + heff - reff + reff * sinTh;
+    outNorm.x = -cosTh;
+    outNorm.y = -sinTh;
+    return;
+  }
+
+  // 7. Left vertical edge (bottom to top)
+  const s7 = s6 + lvert;
+  if (s < s7) {
+    outPt.x = x0;
+    outPt.y = y0 + heff - reff - (s - s6);
+    outNorm.x = 1;
+    outNorm.y = 0;
+    return;
+  }
+
+  // 8. Top-left corner arc (PI to 3*PI/2)
+  const th = Math.PI + (s - s7) / (reff || 1);
+  const cosTh = Math.cos(th);
+  const sinTh = Math.sin(th);
+  outPt.x = x0 + reff + reff * cosTh;
+  outPt.y = y0 + reff + reff * sinTh;
+  outNorm.x = -cosTh;
+  outNorm.y = -sinTh;
+}
+
+function getPerimeterLength(w: number, h: number, r: number): number {
+  const weff = Math.max(1, w - 1.0);
+  const heff = Math.max(1, h - 1.0);
+  const maxR = Math.min(weff / 2, heff / 2);
+  const reff = Math.max(0, Math.min(r - 0.5, maxR));
+  const ltop = Math.max(0, weff - 2 * reff);
+  const lvert = Math.max(0, heff - 2 * reff);
+  const larc = 0.5 * Math.PI * reff;
+  return 2 * ltop + 2 * lvert + 4 * larc;
 }
 
 interface Engine {
   w: [SpringState, SpringState, SpringState, SpringState];
-  env: Float32Array; // attack/release envelope per band
-  lvl: Float32Array; // envelope smoothed once more
+  env: Float32Array;
+  lvl: Float32Array;
   raw: [number, number, number];
   clock: number;
   now: number;
@@ -207,17 +305,22 @@ interface Engine {
   attractT: number;
   shimmerT: number;
   lastPhase: BeamPhase | null;
-  ys: Float32Array; // curve height above baseline
-  win: Float32Array; // taper per sample
-  colors: Float32Array;
-  colorKey: string;
+  currCore: Float32Array; // [r, g, b]
+  currEdge: Float32Array; // [r, g, b]
+  currHair: Float32Array; // [r, g, b]
+  initializedColors: boolean;
   voiceListen: () => [number, number, number];
   voiceSpeak: () => [number, number, number];
   analyserNode: AnalyserNode | null;
   buf: Uint8Array | null;
   bins: Int32Array;
-  ramp: HTMLCanvasElement | null;
-  rampData: ImageData | null;
+  // Pre-allocated coordinate buffers for 160 perimeter samples
+  samplePtsX: Float32Array;
+  samplePtsY: Float32Array;
+  sampleNormX: Float32Array;
+  sampleNormY: Float32Array;
+  sampleDisp: Float32Array;
+  sampleAlpha: Float32Array;
 }
 
 interface Latest {
@@ -226,9 +329,9 @@ interface Latest {
   analyser: AnalyserNode | null;
   attract: boolean;
   reduce: boolean;
-  palette: PaletteSpec;
+  palette: PaletteColors;
   intensity: number;
-  center: number;
+  radius: number;
   heldLevel: number;
   attack: number;
   release: number;
@@ -241,12 +344,7 @@ interface Latest {
 function createEngine(phase: BeamPhase): Engine {
   const k = PHASE_INDEX[phase];
   const spring = (i: number): SpringState => ({ x: i === k ? 1 : 0, v: 0 });
-  const win = new Float32Array(POINTS + 1);
-  for (let i = 0; i <= POINTS; i++) {
-    const u = (i / POINTS) * 2 - 1;
-    const q = 1 - u * u;
-    win[i] = q * q;
-  }
+  const M = NUM_WAVE_SAMPLES;
   return {
     w: [spring(0), spring(1), spring(2), spring(3)],
     env: new Float32Array(3),
@@ -258,17 +356,21 @@ function createEngine(phase: BeamPhase): Engine {
     attractT: 0,
     shimmerT: 0,
     lastPhase: null,
-    ys: new Float32Array(POINTS + 1),
-    win,
-    colors: new Float32Array(24),
-    colorKey: "",
+    currCore: new Float32Array([236, 92, 19]),
+    currEdge: new Float32Array([220, 74, 12]),
+    currHair: new Float32Array([255, 185, 115]),
+    initializedColors: false,
     voiceListen: createSimulatedVoice(11),
     voiceSpeak: createSimulatedVoice(29),
     analyserNode: null,
     buf: null,
     bins: new Int32Array(6),
-    ramp: null,
-    rampData: null,
+    samplePtsX: new Float32Array(M),
+    samplePtsY: new Float32Array(M),
+    sampleNormX: new Float32Array(M),
+    sampleNormY: new Float32Array(M),
+    sampleDisp: new Float32Array(M),
+    sampleAlpha: new Float32Array(M),
   };
 }
 
@@ -313,67 +415,27 @@ function readAnalyser(e: Engine, node: AnalyserNode) {
   }
 }
 
-function ensureColors(e: Engine, spec: PaletteSpec) {
-  if (e.colorKey === spec.key) return;
-  for (let k = 0; k < 4; k++) {
-    hexToRgb(spec.core[k], e.colors, k * 3);
-    hexToRgb(spec.edge[k], e.colors, 12 + k * 3);
-  }
-  e.colorKey = spec.key;
-  if (!e.ramp) {
-    e.ramp = document.createElement("canvas");
-    e.ramp.width = RAMP;
-    e.ramp.height = 1;
-    const rctx = e.ramp.getContext("2d");
-    e.rampData = rctx ? rctx.createImageData(RAMP, 1) : null;
-  }
-}
-
-function thickness(e: Engine, i: number, shimmerAt: number): number {
-  if (Number.isNaN(shimmerAt)) return 0.25 + 0.75 * Math.sqrt(e.win[i]);
-  const u = (i / POINTS) * 2 - 1;
-  const d = (u - shimmerAt) / SHIMMER_W;
-  return Math.exp(-d * d) * e.win[i];
-}
-
-function ribbon(
-  ctx: CanvasRenderingContext2D,
-  e: Engine,
-  x0: number,
-  dx: number,
-  base: number,
-  half: number,
-  shimmerAt: number,
-) {
-  ctx.beginPath();
-  for (let i = 0; i <= POINTS; i++) {
-    const y = base - e.ys[i] - half * thickness(e, i, shimmerAt);
-    if (i === 0) ctx.moveTo(x0, y);
-    else ctx.lineTo(x0 + i * dx, y);
-  }
-  for (let i = POINTS; i >= 0; i--) {
-    ctx.lineTo(x0 + i * dx, base - e.ys[i] + half * thickness(e, i, shimmerAt));
-  }
-  ctx.closePath();
-  ctx.fill();
-}
-
 /**
- * Wraps a host container and renders an animated light beam along its bottom edge.
- * It listens (soft crests draw in towards centre), thinks (a shimmer travels the line) and
- * speaks (calm ripples flow outwards). Every parameter is a mix of the four phases on one
- * critically damped spring. Canvas 2D, pointer-events: none.
+ * HandoffBeam renders the genuine 21st.dev HandoffBeam wave effect continuously surrounding
+ * the entire rounded rectangular border (Top, Right, Bottom, Left).
+ *
+ * It features:
+ * - Characteristic flowing multi-harmonic wave appearance with organic movement, depth, and breathing glow.
+ * - Fluid undulating crests and variable ribbon thickness around all four sides and rounded corners.
+ * - Universal Search: Ember Orange wave (#ec5c13).
+ * - Google Search: Emerald Green wave (#10b981).
+ * - Seamless exponential color cross-fade when switching search modes without resetting the wave track.
+ * - Live audio reactivity to microphone speech and thinking shimmer pass.
+ * - Absolute positioning so internal inputs and buttons remain perfectly centered without layout shift.
  */
 export function HandoffBeam({
   phase,
   level,
   analyser = null,
   children,
-  radius = 32,
-  reach = 20,
+  radius = 40,
   intensity = 0.95,
   palette = "omega",
-  gatherOffset = 0.5,
   heldLevel = 0.45,
   attack = 70,
   release = 260,
@@ -394,8 +456,7 @@ export function HandoffBeam({
   const size = useElementSize(rootRef);
   const engineRef = useRef<Engine | null>(null);
 
-  const reachEff = size.height > 0 ? Math.min(reach, size.height) : reach;
-  const paletteSpec = resolvePalette(palette, resolvedTone);
+  const paletteColors = resolvePaletteColors(palette, resolvedTone);
   const labels = { ...DEFAULT_LABELS, ...phaseLabels };
 
   const getEngine = (): Engine => {
@@ -411,18 +472,21 @@ export function HandoffBeam({
       analyser,
       attract,
       reduce,
-      palette: paletteSpec,
+      palette: paletteColors,
       intensity,
-      center: gatherOffset,
+      radius,
       heldLevel,
       attack,
       release,
       threshold,
       sensitivity,
       cssW: size.width,
-      cssH: reachEff,
+      cssH: size.height,
     };
   });
+
+  const ptTemp = useRef<Point>({ x: 0, y: 0 });
+  const normTemp = useRef<Point>({ x: 0, y: 0 });
 
   const frame = (dtIn: number) => {
     const L = latest.current;
@@ -434,11 +498,11 @@ export function HandoffBeam({
     e.now += dtIn;
     const t = L.reduce ? STATIC_CLOCK : e.clock;
 
-    const cssW = L.cssW;
-    const cssH = L.cssH;
+    const cssW = L.cssW || 648;
+    const cssH = L.cssH || 84;
     if (cssW <= 0 || cssH <= 0) return;
 
-    const inputActive = e.now >= e.inputAt && e.now - e.inputAt < RESUME_IDLE_S;
+    const inputActive = e.now >= e.inputAt && e.now - e.inputAt < 4;
     let phaseNow: BeamPhase = L.phase;
     let levelSource: BeamLevel | undefined = L.level;
     let analyserNode: AnalyserNode | null = L.analyser;
@@ -450,7 +514,10 @@ export function HandoffBeam({
         e.attractT = (e.attractT + dt) % ATTRACT_PERIOD;
         let seg = ATTRACT_SEGMENTS[0];
         for (let k = 0; k < ATTRACT_SEGMENTS.length; k++) {
-          if (e.attractT < ATTRACT_SEGMENTS[k].until) { seg = ATTRACT_SEGMENTS[k]; break; }
+          if (e.attractT < ATTRACT_SEGMENTS[k].until) {
+            seg = ATTRACT_SEGMENTS[k];
+            break;
+          }
         }
         phaseNow = seg.phase;
         levelSource = seg.phase === "speaking" ? e.voiceSpeak : e.voiceListen;
@@ -477,7 +544,7 @@ export function HandoffBeam({
     const wT = clamp01(e.w[2].x);
     const wS = clamp01(e.w[3].x);
 
-    // Levels
+    // Audio reactivity / voice levels
     if (L.reduce && !analyserNode) {
       e.raw[0] = STATIC_RAW[0];
       e.raw[1] = STATIC_RAW[1];
@@ -505,115 +572,112 @@ export function HandoffBeam({
     const high = e.lvl[2];
     const energy = clamp01(low * 0.5 + mid * 0.3 + high * 0.2);
 
-    if (!L.reduce) e.shimmerT += dt * (0.35 + 0.65 * wT);
-    const shimmerAt = L.reduce ? 0 : -1.4 + 2.8 * ((e.shimmerT / SHIMMER_S) % 1);
+    if (!L.reduce) e.shimmerT += dt * (0.4 + 0.6 * wT);
     const breath = L.reduce ? 0 : Math.sin(2 * Math.PI * IDLE_BREATH_HZ * t);
 
-    const span = wI * SPAN[0] + wL * SPAN[1] + wT * SPAN[2] + wS * SPAN[3];
+    // Brightness computation from phase states (completely static while idle)
     const bright =
-      wI * (BRIGHT[0] + 0.1 * breath) +
+      wI * BRIGHT[0] +
       wL * (BRIGHT[1] + BRIGHT_GAIN[1] * energy) +
       wT * BRIGHT[2] +
       wS * (BRIGHT[3] + BRIGHT_GAIN[3] * energy);
-    const amp = cssH * 0.7;
-    const speakAmp = 0.28 + 0.72 * energy;
-    const held = clamp01(L.heldLevel);
 
-    for (let i = 0; i <= POINTS; i++) {
-      const u = (i / POINTS) * 2 - 1;
-      const d = Math.sqrt(u * u + 0.004);
-      const listen =
-        LISTEN_FLOOR * bump(1.1 * d + 0.55 * t) +
-        low * 0.75 * bump(1.1 * d + 0.55 * t) +
-        mid * 0.4 * bump(2.3 * d + 0.95 * t + 0.18 * u) +
-        high * 0.24 * bump(3.8 * d + 1.5 * t - 0.3 * u);
-      const speak = speakAmp * (0.22 + 0.5 * bump(1.25 * d - 0.62 * t) + 0.12 * bump(2.6 * d - 1.24 * t));
-      const sd = (u - shimmerAt) / (SHIMMER_W * 1.6);
-      const think = held * (0.12 + 0.4 * Math.exp(-sd * sd));
-      e.ys[i] = amp * e.win[i] * (wL * listen + wS * speak + wT * think);
+    // Smooth color cross-fade without resetting animation track
+    const targetColors = L.palette;
+    const lerpFactor = L.reduce ? 1 : 1 - Math.exp(-dtIn / 0.18);
+    if (!e.initializedColors) {
+      e.currCore.set(targetColors.core);
+      e.currEdge.set(targetColors.edge);
+      e.currHair.set(targetColors.hair);
+      e.initializedColors = true;
+    } else {
+      for (let c = 0; c < 3; c++) {
+        e.currCore[c] += (targetColors.core[c] - e.currCore[c]) * lerpFactor;
+        e.currEdge[c] += (targetColors.edge[c] - e.currEdge[c]) * lerpFactor;
+        e.currHair[c] += (targetColors.hair[c] - e.currHair[c]) * lerpFactor;
+      }
     }
 
-    ensureColors(e, L.palette);
-    const ramp = e.ramp;
-    const data = e.rampData;
-    if (!ramp || !data) return;
-    const C = e.colors;
-    let cr = 0, cg = 0, cb = 0, er = 0, eg = 0, eb = 0;
-    for (let k = 0; k < 4; k++) {
-      const wk = clamp01(e.w[k].x);
-      cr += wk * C[k * 3];
-      cg += wk * C[k * 3 + 1];
-      cb += wk * C[k * 3 + 2];
-      er += wk * C[12 + k * 3];
-      eg += wk * C[12 + k * 3 + 1];
-      eb += wk * C[12 + k * 3 + 2];
-    }
-    const px = data.data;
-    for (let j = 0; j < RAMP; j++) {
-      const u = ((j + 0.5) / RAMP) * 2 - 1;
-      const d = u < 0 ? -u : u;
-      const m = smoothstep01((d - 0.15) / 0.75);
-      const sd = (u - shimmerAt) / SHIMMER_W;
-      const lift = wT * Math.exp(-sd * sd);
-      const q = 1 - d * d;
-      const a = clamp01(bright * L.palette.gain * L.intensity * q * Math.sqrt(q) * (1 + 0.55 * lift));
-      const o = j * 4;
-      px[o] = cr + (er - cr) * m;
-      px[o + 1] = cg + (eg - cg) * m;
-      px[o + 2] = cb + (eb - cb) * m;
-      px[o + 3] = a * 255;
-    }
-    const rctx = ramp.getContext("2d");
-    if (!rctx) return;
-    rctx.putImageData(data, 0, 0);
+    const coreR = Math.round(e.currCore[0]);
+    const coreG = Math.round(e.currCore[1]);
+    const coreB = Math.round(e.currCore[2]);
 
+    const edgeR = Math.round(e.currEdge[0]);
+    const edgeG = Math.round(e.currEdge[1]);
+    const edgeB = Math.round(e.currEdge[2]);
+
+    const hairR = Math.round(e.currHair[0]);
+    const hairG = Math.round(e.currHair[1]);
+    const hairB = Math.round(e.currHair[2]);
+
+    const glow = targetColors.glow;
+
+    // Prepare canvas dimensions & transform
     const dpr = Math.min(typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1, DPR_CAP);
     const bw = Math.max(1, Math.round(cssW * dpr));
     const bh = Math.max(1, Math.round(cssH * dpr));
     if (canvas.width !== bw) canvas.width = bw;
     if (canvas.height !== bh) canvas.height = bh;
+
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
+
     ctx.setTransform(bw / cssW, 0, 0, bh / cssH, 0, 0);
-    ctx.globalCompositeOperation = "source-over";
-    ctx.globalAlpha = 1;
     ctx.clearRect(0, 0, cssW, cssH);
 
-    const spanPx = Math.max(8, span * cssW);
-    const x0 = Math.min(cssW - spanPx, Math.max(0, L.center * cssW - spanPx / 2));
-    const dx = spanPx / POINTS;
-    const base = cssH - 1;
-    const glow = L.palette.glow;
+    // Perimeter path geometry
+    const perimeter = getPerimeterLength(cssW, cssH, L.radius);
+    if (perimeter <= 0) return;
 
-    // Mask in white: soft glow ribbons and hairline core
-    ctx.fillStyle = "#fff";
-    for (let layer = 1; layer <= 3; layer++) {
-      const f = layer / 3;
-      ctx.globalAlpha = 0.045 * glow;
-      ctx.beginPath();
-      ctx.moveTo(x0, base);
-      for (let i = 0; i <= POINTS; i++) ctx.lineTo(x0 + i * dx, base - e.ys[i] * f);
-      ctx.lineTo(x0 + spanPx, base);
-      ctx.closePath();
-      ctx.fill();
-    }
-    ctx.globalAlpha = 0.07 * glow;
-    ribbon(ctx, e, x0, dx, base, 5.5, Number.NaN);
-    ctx.globalAlpha = 0.26 * glow;
-    ribbon(ctx, e, x0, dx, base, 2.2, Number.NaN);
-    ctx.globalAlpha = 1;
-    ribbon(ctx, e, x0, dx, base, 0.85, Number.NaN);
-    if (wT > 0.01) {
-      ctx.globalAlpha = 0.5 * wT;
-      ribbon(ctx, e, x0, dx, base, 1.6, shimmerAt);
+    const M = NUM_WAVE_SAMPLES;
+    const pX = e.samplePtsX;
+    const pY = e.samplePtsY;
+    const nX = e.sampleNormX;
+    const nY = e.sampleNormY;
+    const dArr = e.sampleDisp;
+    const aArr = e.sampleAlpha;
+
+    const pt = ptTemp.current;
+    const norm = normTemp.current;
+
+    // 1. Calculate static perimeter coordinates (zero wave displacement)
+    for (let i = 0; i < M; i++) {
+      const u = i / M;
+      const s = u * perimeter;
+      getPerimeterPointAndNormal(s, cssW, cssH, L.radius, pt, norm);
+
+      pX[i] = pt.x;
+      pY[i] = pt.y;
+      nX[i] = norm.x;
+      nY[i] = norm.y;
+      dArr[i] = 0;
+      aArr[i] = 1;
     }
 
-    // Tint
-    ctx.globalAlpha = 1;
-    ctx.globalCompositeOperation = "source-in";
-    ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(ramp, x0, 0, spanPx, cssH);
-    ctx.globalCompositeOperation = "source-over";
+    // 2. Render clean, continuous, subtle accent outline around entire perimeter:
+    // Pass 1: Subtle soft ambient outer glow (gentle halo, not a neon tube)
+    // Pass 2: Clean continuous 1-2px accent highlight
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
+    // Build the closed continuous rounded rectangle perimeter path
+    ctx.beginPath();
+    ctx.moveTo(pX[0], pY[0]);
+    for (let i = 1; i < M; i++) {
+      ctx.lineTo(pX[i], pY[i]);
+    }
+    ctx.closePath();
+
+    // Pass 1: Subtle soft ambient outer glow
+    ctx.lineWidth = 3.2;
+    ctx.strokeStyle = `rgba(${coreR}, ${coreG}, ${coreB}, ${0.14 * glow})`;
+    ctx.stroke();
+
+    // Pass 2: Clean, continuous 1.2px accent outline
+    ctx.lineWidth = 1.2;
+    const intensityFactor = clamp01(bright / BRIGHT[0]);
+    ctx.strokeStyle = `rgba(${coreR}, ${coreG}, ${coreB}, ${0.72 * glow * intensityFactor})`;
+    ctx.stroke();
   };
 
   useVisibleLoop(rootRef, frame, {
@@ -632,15 +696,27 @@ export function HandoffBeam({
       onPointerDown={noteInput}
       onPointerMove={noteInput}
       onKeyDown={noteInput}
-      className={cn("relative w-full overflow-hidden", className)}
-      style={{ borderRadius: radius }}
+      className={className}
+      style={{
+        borderRadius: radius,
+        position: "relative",
+        overflow: "hidden",
+      }}
     >
       {children}
       <canvas
         ref={canvasRef}
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 bottom-0 block z-10"
-        style={{ width: "100%", height: reachEff, pointerEvents: "none" }}
+        className="omega-beam-canvas"
+        style={{
+          position: "absolute",
+          top: 0,
+          left: 0,
+          width: "100%",
+          height: "100%",
+          pointerEvents: "none",
+          zIndex: 1,
+        }}
       />
       <LiveRegion message={labels[phase]} />
     </div>

@@ -108,11 +108,22 @@ fn hide_overlay(app: AppHandle, state: State<'_, ShellAppState>) {
     let t0 = Instant::now();
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.hide();
+        let _ = win.set_size(LogicalSize::new(620.0, 88.0));
         let mut sm = state.state_machine.lock().unwrap();
         sm.set_hidden();
         let _ = app.emit("mode-changed", "hidden");
     }
     println!("[PERF] hide_overlay completed in {:?}µs", t0.elapsed().as_micros());
+}
+
+/// Dynamically resize the overlay window height as content expands or contracts
+#[tauri::command]
+fn set_overlay_height(app: AppHandle, height: f64) {
+    if let Some(win) = app.get_webview_window("main") {
+        let w = 620.0f64;
+        let clamped_h = height.max(80.0).min(640.0);
+        let _ = win.set_size(LogicalSize::new(w, clamped_h));
+    }
 }
 
 /// Set the shell mode from UI (e.g. double-space to AI mode, tab to launcher, etc.)
@@ -152,6 +163,72 @@ fn open_search_query(
     Ok(())
 }
 
+/// Helper to open a file or document directly on Windows via native ShellExecuteW
+/// without spawning powershell.exe or choking on spaces and special characters.
+#[cfg(windows)]
+fn native_open_path(target: &str) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::ffi::OsStr;
+
+    let wide_target: Vec<u16> = OsStr::new(target)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    let wide_op: Vec<u16> = OsStr::new("open")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: isize,
+            lpOperation: *const u16,
+            lpFile: *const u16,
+            lpParameters: *const u16,
+            lpDirectory: *const u16,
+            nShowCmd: i32,
+        ) -> isize;
+    }
+
+    let res = unsafe {
+        ShellExecuteW(
+            0,
+            wide_op.as_ptr(),
+            wide_target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1, // SW_SHOWNORMAL
+        )
+    };
+
+    if res > 32 {
+        Ok(())
+    } else {
+        let err_desc = match res {
+            2 => "File not found",
+            3 => "Path not found",
+            5 => "Access denied",
+            8 => "Out of memory",
+            31 => "No associated application found for this file type",
+            _ => "ShellExecute failed",
+        };
+        // Fallback to explorer.exe if ShellExecuteW returns error code
+        let exp_res = std::process::Command::new("explorer.exe")
+            .arg(target)
+            .spawn();
+        if exp_res.is_ok() {
+            return Ok(());
+        }
+        Err(format!("{} (code {})", err_desc, res))
+    }
+}
+
+#[cfg(not(windows))]
+fn native_open_path(target: &str) -> Result<(), String> {
+    open::that(target).map_err(|e| e.to_string())
+}
+
 /// Open a local file, folder, application, or system action directly on Windows.
 #[tauri::command]
 fn open_local_item(
@@ -169,16 +246,19 @@ fn open_local_item(
         id, item_type, title, path, target, command
     );
 
-    let clean_path = path.trim().trim_matches('"').trim_matches('\'').to_string();
-    let clean_target = target.trim().trim_matches('"').trim_matches('\'').to_string();
+    let clean_path = path.trim().trim_matches('"').trim_matches('\'').replace('/', "\\");
+    let clean_target = target.trim().trim_matches('"').trim_matches('\'').replace('/', "\\");
     let clean_cmd = command.trim().trim_matches('"').trim_matches('\'').to_string();
 
     match item_type.as_str() {
         "file" => {
-            let eff = if !clean_path.is_empty() && std::path::Path::new(&clean_path).exists() {
-                clean_path
-            } else if !clean_target.is_empty() && std::path::Path::new(&clean_target).exists() {
+            // Determine effective file path:
+            // If target is valid and exists on disk (e.g. resolved from shortcut), prefer target.
+            // Otherwise use path if it exists on disk.
+            let eff = if !clean_target.is_empty() && std::path::Path::new(&clean_target).exists() {
                 clean_target
+            } else if !clean_path.is_empty() && std::path::Path::new(&clean_path).exists() {
+                clean_path
             } else if !clean_path.is_empty() {
                 clean_path
             } else {
@@ -203,15 +283,21 @@ fn open_local_item(
                 }
                 #[cfg(not(windows))]
                 {
-                    #[allow(deprecated)]
-                    app.shell().open(&eff, None).map_err(|e| format!("Failed to open folder: {}", e))?;
+                    native_open_path(&eff).map_err(|e| format!("Failed to open folder: {}", e))?;
                 }
                 hide_overlay(app, state);
                 return Ok(format!("Opened folder: {}", title));
             }
 
-            #[allow(deprecated)]
-            app.shell().open(&eff, None).map_err(|e| format!("Failed to open file: {}", e))?;
+            // Open document / file via native Windows ShellExecuteW
+            if let Err(e) = native_open_path(&eff) {
+                // Secondary fallback via app.shell().open
+                #[allow(deprecated)]
+                app.shell().open(&eff, None).map_err(|shell_err| {
+                    format!("Failed to open file: {} ({})", e, shell_err)
+                })?;
+            }
+
             hide_overlay(app, state);
             Ok(format!("Opened {}", title))
         }
@@ -222,7 +308,7 @@ fn open_local_item(
             } else if !clean_target.is_empty() {
                 clean_target
             } else {
-                clean_cmd
+                clean_cmd.replace('/', "\\")
             };
 
             if eff.is_empty() {
@@ -243,12 +329,23 @@ fn open_local_item(
             }
             #[cfg(not(windows))]
             {
-                #[allow(deprecated)]
-                app.shell().open(&eff, None).map_err(|e| format!("Failed to open folder: {}", e))?;
+                native_open_path(&eff).map_err(|e| format!("Failed to open folder: {}", e))?;
             }
 
             hide_overlay(app, state);
             Ok(format!("Opened folder {}", title))
+        }
+
+        "history" => {
+            // Search history entries should not be launched as executable files
+            hide_overlay(app, state);
+            Ok(format!("Query: {}", title))
+        }
+
+        "workspace" => {
+            // Workspace operations are executed via Python backend
+            hide_overlay(app, state);
+            Ok(format!("Workspace item: {}", title))
         }
 
         "app" => {
@@ -392,26 +489,47 @@ fn app_ready() {
     println!("[BOOT] Frontend reported ready");
 }
 
-/// Position the fixed-size spotlight window on the monitor containing the mouse cursor
-/// or active focus, anchored strictly at TOP-CENTRE (50px below the top edge).
-fn position_window_on_active_monitor(win: &WebviewWindow) {
-    let w = 680.0f64;
-    let h = 580.0f64;
+/// Global mouse cursor helper on Windows to accurately detect active monitor
+#[cfg(windows)]
+fn get_cursor_screen_pos() -> Option<(i32, i32)> {
+    use std::mem::MaybeUninit;
+    #[repr(C)]
+    struct POINT {
+        x: i32,
+        y: i32,
+    }
+    extern "system" {
+        fn GetCursorPos(lpPoint: *mut POINT) -> i32;
+    }
+    let mut pt = MaybeUninit::<POINT>::uninit();
+    if unsafe { GetCursorPos(pt.as_mut_ptr()) } != 0 {
+        let pt = unsafe { pt.assume_init() };
+        Some((pt.x, pt.y))
+    } else {
+        None
+    }
+}
 
-    // Detect target monitor by mouse cursor or fallback to current / primary
-    let target_monitor = if let Ok(cursor_pos) = win.cursor_position() {
+#[cfg(not(windows))]
+fn get_cursor_screen_pos() -> Option<(i32, i32)> {
+    None
+}
+
+/// Position the launcher overlay window on the active monitor containing the mouse cursor
+/// or active focus, anchored strictly at TOP-CENTRE (60px below the top edge).
+fn position_window_on_active_monitor(win: &WebviewWindow, w: f64, h: f64) {
+    let global_cursor = get_cursor_screen_pos();
+
+    // Detect target monitor by global mouse cursor or fallback to current / primary
+    let target_monitor = if let Some((cx, cy)) = global_cursor {
         if let Ok(monitors) = win.available_monitors() {
             monitors.into_iter().find(|m| {
                 let pos = m.position();
                 let size = m.size();
-                let px = pos.x as f64;
-                let py = pos.y as f64;
-                let pw = size.width as f64;
-                let ph = size.height as f64;
-                cursor_pos.x >= px
-                    && cursor_pos.x < (px + pw)
-                    && cursor_pos.y >= py
-                    && cursor_pos.y < (py + ph)
+                cx >= pos.x
+                    && cx < (pos.x + size.width as i32)
+                    && cy >= pos.y
+                    && cy < (pos.y + size.height as i32)
             })
         } else {
             None
@@ -431,10 +549,10 @@ fn position_window_on_active_monitor(win: &WebviewWindow) {
         let mon_x = mon_pos.x as f64 / scale;
         let mon_y = mon_pos.y as f64 / scale;
 
-        // Horizontally centered
+        // Horizontally centered on the active monitor
         let x = mon_x + (mon_w - w) / 2.0;
-        // Near top edge of screen: 50 logical pixels below top edge (40-60px range)
-        let y = mon_y + 50.0;
+        // Near top edge of screen: 60 logical pixels below top edge (in 40-80px range)
+        let y = mon_y + 60.0;
 
         let _ = win.set_position(LogicalPosition::new(x, y));
         let _ = win.set_size(LogicalSize::new(w, h));
@@ -442,12 +560,12 @@ fn position_window_on_active_monitor(win: &WebviewWindow) {
 }
 
 fn create_overlay_window(app: &AppHandle) -> tauri::Result<()> {
-    // Window is created once at startup with fixed max size (680x580),
+    // Window is created once at startup with compact launcher size (620x88),
     // transparent and HIDDEN initially so there is zero startup flicker.
-    // Anchored at top-centre of active monitor (NO .center()).
-    let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+    // Frameless, always on top, skip taskbar, anchored at TOP-CENTRE of active monitor.
+    let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
         .title("Omega")
-        .inner_size(680.0, 580.0)
+        .inner_size(620.0, 88.0)
         .resizable(false)
         .decorations(false)
         .transparent(true)
@@ -458,7 +576,7 @@ fn create_overlay_window(app: &AppHandle) -> tauri::Result<()> {
         .visible(false)
         .build()?;
 
-    position_window_on_active_monitor(&win);
+    position_window_on_active_monitor(&win, 620.0, 88.0);
     Ok(())
 }
 
@@ -554,6 +672,7 @@ fn main() {
             get_hotkey_config,
             set_hotkey,
             hide_overlay,
+            set_overlay_height,
             set_shell_mode,
             open_search_query,
             open_local_item,
@@ -608,7 +727,7 @@ fn main() {
                             let t0 = Instant::now();
                             if let Some(win) = app.get_webview_window("main") {
                                 *state.last_show_time.lock().unwrap() = Instant::now();
-                                position_window_on_active_monitor(&win);
+                                position_window_on_active_monitor(&win, 620.0, 88.0);
                                 let _ = win.show();
                                 let _ = win.set_focus();
                                 let _ = app.emit("mode-changed", "launcher");
@@ -619,7 +738,7 @@ fn main() {
                             let t0 = Instant::now();
                             if let Some(win) = app.get_webview_window("main") {
                                 *state.last_show_time.lock().unwrap() = Instant::now();
-                                position_window_on_active_monitor(&win);
+                                position_window_on_active_monitor(&win, 620.0, 88.0);
                                 let _ = win.show();
                                 let _ = win.set_focus();
                                 let _ = app.emit("mode-changed", "web");
@@ -630,7 +749,7 @@ fn main() {
                             let t0 = Instant::now();
                             if let Some(win) = app.get_webview_window("main") {
                                 *state.last_show_time.lock().unwrap() = Instant::now();
-                                position_window_on_active_monitor(&win);
+                                position_window_on_active_monitor(&win, 620.0, 560.0);
                                 let _ = win.show();
                                 let _ = win.set_focus();
                                 let _ = app.emit("mode-changed", "ai");
@@ -641,6 +760,7 @@ fn main() {
                             let t0 = Instant::now();
                             if let Some(win) = app.get_webview_window("main") {
                                 let _ = win.hide();
+                                let _ = win.set_size(LogicalSize::new(620.0, 88.0));
                                 let _ = app.emit("mode-changed", "hidden");
                                 println!("[PERF] hotkey toggle -> Window hidden in {:?}µs", t0.elapsed().as_micros());
                             }
@@ -744,7 +864,7 @@ fn main() {
                                 if let Some(win) = h2.get_webview_window("main") {
                                     *state.last_show_time.lock().unwrap() = Instant::now();
                                     state.state_machine.lock().unwrap().set_mode(ShellMode::Launcher);
-                                    position_window_on_active_monitor(&win);
+                                    position_window_on_active_monitor(&win, 620.0, 88.0);
                                     let _ = win.show();
                                     let _ = win.set_focus();
                                     let _ = h2.emit("mode-changed", "launcher");
@@ -767,6 +887,7 @@ fn main() {
                     let mut sm = state.state_machine.lock().unwrap();
                     sm.set_hidden();
                     let _ = window.hide();
+                    let _ = window.set_size(LogicalSize::new(620.0, 88.0));
                     let _ = window.emit("mode-changed", "hidden");
                 }
             }

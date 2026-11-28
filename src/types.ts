@@ -11,6 +11,8 @@ export interface SearchItem {
   target?: string;
   command?: string;
   uwp?: boolean;
+  action?: string;
+  file_name?: string;
 }
 
 export interface WebSuggestion {
@@ -55,6 +57,31 @@ export interface LaunchResult {
   success?: boolean;
   message?: string;
   query?: string;
+  action?: string;
+  path?: string;
+  file_name?: string;
+  title?: string;
+}
+
+export interface ActiveFileContext {
+  path: string;
+  name: string;
+  ext?: string;
+  size_bytes?: number;
+}
+
+export interface DocumentInfo {
+  path: string;
+  name: string;
+  ext: string;
+  size_bytes: number;
+  total_pages: number;
+  char_count: number;
+  word_count: number;
+  is_scanned: boolean;
+  is_encrypted: boolean;
+  can_extract: boolean;
+  error?: string | null;
 }
 
 export interface PlanResponse {

@@ -93,6 +93,63 @@ class TestScoring:
         assert results[0]["id"] == "app_wt"
 
 
+class TestWorkspaceSynthesis:
+    def test_save_workspace_synthesizes_action(self, tmp_path):
+        s = _svc(tmp_path)
+        results = s.search("save workspace as my_desk")
+        assert len(results) > 0
+        top = results[0]
+        assert top["type"] == "workspace"
+        assert top["command"] == "__save_workspace__:my_desk"
+        assert "my_desk" in top["title"]
+
+    def test_save_state_synthesizes_action(self, tmp_path):
+        s = _svc(tmp_path)
+        results = s.search("save state as my_desk")
+        assert len(results) > 0
+        top = results[0]
+        assert top["type"] == "workspace"
+        assert top["command"] == "__save_workspace__:my_desk"
+
+    def test_list_workspaces_synthesizes_action(self, tmp_path):
+        s = _svc(tmp_path)
+        results = s.search("list workspaces")
+        assert len(results) > 0
+        top = results[0]
+        assert top["type"] == "workspace"
+        assert top["command"] == "__list_workspaces__"
+
+    def test_restore_workspace_synthesizes_action(self, tmp_path):
+        s = _svc(tmp_path)
+        results = s.search("restore my_desk workspace")
+        assert len(results) > 0
+        top = results[0]
+        assert top["type"] == "workspace"
+        assert top["command"] == "__restore__:my_desk"
+
+    def test_delete_workspace_synthesizes_action(self, tmp_path):
+        s = _svc(tmp_path)
+        results = s.search("delete workspace my_desk")
+        assert len(results) > 0
+        top = results[0]
+        assert top["type"] == "workspace"
+        assert top["command"] == "__delete_workspace__:my_desk"
+
+    def test_launch_item_workspace_actions(self, tmp_path):
+        from omega.service import OmegaService
+        svc = OmegaService(api_key="test")
+        # List workspaces
+        res = svc.launch_item({
+            "id": "ws_cmd_list",
+            "title": "List Workspaces",
+            "type": "workspace",
+            "command": "__list_workspaces__",
+        })
+        assert res.get("kind") == "done"
+        assert res.get("success") is True
+        assert "workspaces" in res
+
+
 class TestHistory:
     def test_record_and_read(self, tmp_path):
         h = ActionHistory(db_path=str(tmp_path / "h.db"))

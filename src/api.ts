@@ -1,4 +1,4 @@
-import type { SearchItem, LaunchResult, PlanResponse, ExecuteResponse, WebSuggestion } from "./types";
+import type { SearchItem, LaunchResult, PlanResponse, ExecuteResponse, WebSuggestion, DocumentInfo, ActiveFileContext } from "./types";
 
 const BASE = "http://127.0.0.1:8000";
 let apiKey = "jarvis-dev-key-change-in-production";
@@ -186,4 +186,252 @@ export async function streamChat(
     }
   }
   return full;
+}
+
+export interface DocumentStreamEvent {
+  type: "status" | "token" | "done" | "error";
+  stage?: string;
+  label?: string;
+  token?: string;
+  full_text?: string;
+  error?: string;
+}
+
+export async function streamDocumentAnalysis(
+  path: string,
+  action: "summarize" | "explain" | "ask",
+  query: string,
+  onStatus: (stage: string, label: string) => void,
+  onToken: (t: string) => void,
+  history?: Array<{ role: string; content: string }>,
+): Promise<string> {
+  const res = await fetch(`${BASE}/omega/document/stream`, {
+    method: "POST",
+    headers: headers(),
+    body: JSON.stringify({ path, action, query, history }),
+    signal: AbortSignal.timeout(180000),
+  });
+  if (!res.ok || !res.body) throw new Error(`Document analysis request failed (${res.status})`);
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let full = "";
+
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+    for (const line of lines) {
+      if (!line.startsWith("data: ")) continue;
+      const raw = line.slice(6).trim();
+      if (!raw) continue;
+      try {
+        const ev: DocumentStreamEvent = JSON.parse(raw);
+        if (ev.type === "status" && ev.stage && ev.label) {
+          onStatus(ev.stage, ev.label);
+        } else if (ev.type === "token" && ev.token) {
+          full += ev.token;
+          onToken(ev.token);
+        } else if (ev.type === "done") {
+          return ev.full_text || full;
+        } else if (ev.type === "error") {
+          throw new Error(ev.error || "Document analysis failed");
+        }
+      } catch (parseErr) {
+        if (parseErr instanceof Error && parseErr.message.includes("Document analysis")) {
+          throw parseErr;
+        }
+      }
+    }
+  }
+  return full;
+}
+
+export async function pickNativeFile(): Promise<{ cancelled: boolean; path: string; name: string; ext?: string; size_bytes?: number }> {
+  const r = await fetch(`${BASE}/omega/document/pick`, {
+    method: "POST",
+    headers: headers(),
+    signal: AbortSignal.timeout(120000),
+  });
+  return handle(r);
+}
+
+export async function fetchDocumentInfo(path: string): Promise<DocumentInfo> {
+  const r = await fetch(`${BASE}/omega/document/info?path=${encodeURIComponent(path)}`, {
+    headers: headers(),
+    signal: AbortSignal.timeout(10000),
+  });
+  return handle<DocumentInfo>(r);
+}
+
+export async function fetchRecentDocuments(): Promise<Array<{ path: string; name: string; ext: string; size_bytes: number }>> {
+  try {
+    const r = await fetch(`${BASE}/omega/document/recent?limit=8`, {
+      headers: headers(),
+      signal: AbortSignal.timeout(5000),
+    });
+    const data = await handle<{ documents: Array<{ path: string; name: string; ext: string; size_bytes: number }> }>(r);
+    return data.documents || [];
+  } catch {
+    return [];
+  }
+}
+
+// ─── Workspace API ───────────────────────────────────────────────
+
+export interface WorkspaceAppItem {
+  id?: number;
+  app_name: string;
+  executable_path: string;
+  target?: string;
+  launch_order?: number;
+  args?: string;
+  cwd?: string;
+  state?: "normal" | "maximized" | "minimized" | string;
+  rect?: [number, number, number, number] | null;
+  monitor?: string;
+  is_restorable?: boolean;
+}
+
+export interface WorkspaceSummary {
+  name: string;
+  description?: string;
+  category?: string;
+  app_count: number;
+  apps: string[];
+  app_details?: WorkspaceAppItem[];
+  is_restorable: boolean;
+  missing_apps?: string[];
+  has_snapshot?: boolean;
+  last_snapshot_at?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface WorkspaceDetail extends WorkspaceSummary {
+  apps: any[];
+  app_details: WorkspaceAppItem[];
+  snapshot?: any;
+}
+
+export interface DesktopWindowItem {
+  app: string;
+  title: string;
+  exe: string;
+  target: string;
+  args?: string;
+  cwd?: string;
+  rect?: [number, number, number, number];
+  width?: number;
+  height?: number;
+  state?: string;
+  hwnd?: number;
+  monitor?: string;
+  monitor_rect?: any;
+  is_restorable?: boolean;
+  unreliable_reason?: string | null;
+}
+
+export async function listWorkspacesApi(): Promise<{ workspaces: WorkspaceSummary[]; total: number }> {
+  const r = await fetch(`${BASE}/workspaces/`, {
+    headers: headers(),
+    signal: AbortSignal.timeout(6000),
+  });
+  return handle(r);
+}
+
+export async function getWorkspaceDetailsApi(name: string): Promise<WorkspaceDetail> {
+  const r = await fetch(`${BASE}/workspaces/${encodeURIComponent(name)}`, {
+    headers: headers(),
+    signal: AbortSignal.timeout(6000),
+  });
+  return handle<WorkspaceDetail>(r);
+}
+
+export async function fetchDesktopStateApi(): Promise<{ windows: DesktopWindowItem[]; total: number }> {
+  const r = await fetch(`${BASE}/workspaces/desktop-state`, {
+    headers: headers(),
+    signal: AbortSignal.timeout(6000),
+  });
+  return handle(r);
+}
+
+export async function captureWorkspaceApi(
+  name: string,
+  description?: string,
+  windows?: DesktopWindowItem[],
+  overwrite = true,
+  category?: string
+): Promise<any> {
+  const r = await fetch(`${BASE}/workspaces/capture`, {
+    method: "POST",
+    headers: headers(),
+    body: JSON.stringify({ name, description, category, windows, overwrite }),
+    signal: AbortSignal.timeout(12000),
+  });
+  return handle(r);
+}
+
+export async function createWorkspaceApi(
+  name: string,
+  description?: string,
+  apps?: any[],
+  category?: string
+): Promise<any> {
+  const r = await fetch(`${BASE}/workspaces/`, {
+    method: "POST",
+    headers: headers(),
+    body: JSON.stringify({ name, description, category, apps }),
+    signal: AbortSignal.timeout(12000),
+  });
+  return handle(r);
+}
+
+export async function editWorkspaceApi(
+  name: string,
+  data: {
+    new_name?: string;
+    description?: string;
+    category?: string;
+    apps?: any[];
+  }
+): Promise<any> {
+  const r = await fetch(`${BASE}/workspaces/${encodeURIComponent(name)}`, {
+    method: "PUT",
+    headers: headers(),
+    body: JSON.stringify(data),
+    signal: AbortSignal.timeout(12000),
+  });
+  return handle(r);
+}
+
+export async function deleteWorkspaceApi(name: string): Promise<any> {
+  const r = await fetch(`${BASE}/workspaces/${encodeURIComponent(name)}`, {
+    method: "DELETE",
+    headers: headers(),
+    signal: AbortSignal.timeout(6000),
+  });
+  return handle(r);
+}
+
+export async function duplicateWorkspaceApi(name: string, new_name: string): Promise<any> {
+  const r = await fetch(`${BASE}/workspaces/${encodeURIComponent(name)}/duplicate`, {
+    method: "POST",
+    headers: headers(),
+    body: JSON.stringify({ new_name }),
+    signal: AbortSignal.timeout(12000),
+  });
+  return handle(r);
+}
+
+export async function restoreWorkspaceApi(name: string): Promise<any> {
+  const r = await fetch(`${BASE}/workspaces/${encodeURIComponent(name)}/restore`, {
+    method: "POST",
+    headers: headers(),
+    signal: AbortSignal.timeout(20000),
+  });
+  return handle(r);
 }

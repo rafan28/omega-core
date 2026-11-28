@@ -6,7 +6,7 @@ workspaces, actions, and dispatch operations.
 """
 
 from pydantic import BaseModel, Field
-from typing import Optional, List
+from typing import Optional, List, Dict, Any, Union
 from datetime import datetime
 
 # ─── Chat Models ──────────────────────────────────────────────────
@@ -97,11 +97,42 @@ class StatusResponse(BaseModel):
 
 # ─── Workspace Models ─────────────────────────────────────────────
 
+class WorkspaceAppConfig(BaseModel):
+    """Detailed app configuration inside a workspace."""
+    app_name: str = Field(..., description="Application name")
+    executable_path: Optional[str] = Field(None, description="Executable name or path")
+    target: Optional[str] = Field(None, description="Executable target")
+    args: Optional[str] = Field(None, description="CLI launch arguments")
+    cwd: Optional[str] = Field(None, description="Working directory")
+    rect: Optional[List[int]] = Field(None, description="Window geometry [x, y, width, height]")
+    state: Optional[str] = Field("normal", description="Window state: normal, maximized, minimized")
+    monitor: Optional[Union[str, Dict[str, Any]]] = Field(None, description="Monitor assignment")
+
 class WorkspaceCreate(BaseModel):
     """Request body for creating a workspace."""
     name: str = Field(..., min_length=1, description="Workspace name")
     description: Optional[str] = Field(None, description="Optional description")
-    apps: Optional[List[str]] = Field(None, description="List of app names to include")
+    category: Optional[str] = Field(None, description="Optional workspace category")
+    apps: Optional[List[Any]] = Field(None, description="List of app names or app configuration objects to include")
+
+class WorkspaceCaptureRequest(BaseModel):
+    """Request body for capturing current desktop state as a named workspace."""
+    name: str = Field(..., min_length=1, description="Workspace name to save as")
+    description: Optional[str] = Field(None, description="Optional description")
+    category: Optional[str] = Field(None, description="Optional workspace category")
+    overwrite: bool = Field(True, description="Whether to overwrite existing workspace of same name")
+    windows: Optional[List[Dict[str, Any]]] = Field(None, description="Optional filtered list of confirmed windows to save")
+
+class WorkspaceEditRequest(BaseModel):
+    """Request body for editing an existing workspace."""
+    new_name: Optional[str] = Field(None, min_length=1, description="New name if renaming")
+    description: Optional[str] = Field(None, description="Updated description")
+    category: Optional[str] = Field(None, description="Updated category")
+    apps: Optional[List[Any]] = Field(None, description="Updated list of app names or app configuration objects")
+
+class WorkspaceDuplicateRequest(BaseModel):
+    """Request body for duplicating an existing workspace."""
+    new_name: str = Field(..., min_length=1, description="New workspace name")
 
 class WorkspaceResponse(BaseModel):
     """Response schema for workspace details."""
@@ -112,6 +143,8 @@ class WorkspaceResponse(BaseModel):
     use_count: int
     app_count: int
     apps: List[str]
+    has_snapshot: Optional[bool] = False
+    last_snapshot_at: Optional[str] = None
 
 class LaunchResult(BaseModel):
     """Response from launching a workspace."""

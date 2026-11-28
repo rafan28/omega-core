@@ -205,27 +205,75 @@ def _try_deterministic(text):
         )
 
     # Restore workspace
-    m = re.fullmatch(r"restore(?: my)? (\w[\w -]*) workspace", t)
+    m = re.fullmatch(r"restore(?: my)? workspace (\w[\w -]*)", t) or \
+        re.fullmatch(r"restore(?: my)? (\w[\w -]*) workspace", t) or \
+        re.fullmatch(r"restore(?: my)? (\w[\w -]*)", t)
     if m:
         ws_name = m.group(1).strip()
+        if ws_name not in ("workspace", "desktop", "all"):
+            return ActionPlan(
+                intent="restore_workspace",
+                say=f"Restoring {ws_name} workspace",
+                steps=[PlanStep(
+                    tool="open_application",
+                    args={"app_name": f"__restore__:{ws_name}"},
+                    describe=f"Restore {ws_name} workspace",
+                )]
+            )
+
+    # Save / snapshot current workspace
+    m = re.fullmatch(r"(?:save|snapshot|capture)(?: my| the| current)? (?:desktop|workspace|state)(?: as (\w[\w -]*))?", t) or \
+        re.fullmatch(r"save (?:current )?(?:workspace|state)(?: as)? (\w[\w -]*)", t)
+    if m:
+        ws_name = (m.group(1) or "current").strip()
         return ActionPlan(
-            intent="restore_workspace",
-            say=f"Restoring {ws_name} workspace",
+            intent="capture_workspace",
+            say=f"Saving current desktop as {ws_name} workspace",
             steps=[PlanStep(
                 tool="open_application",
-                args={"app_name": f"__restore__:{ws_name}"},
-                describe=f"Restore {ws_name} workspace",
+                args={"app_name": f"__save_workspace__:{ws_name}"},
+                describe=f"Save current desktop as {ws_name}",
+            )]
+        )
+
+    # Delete workspace
+    m = re.fullmatch(r"delete(?: my)?(?: workspace)? (\w[\w -]*?)(?: workspace)?", t)
+    if m:
+        ws_name = m.group(1).strip()
+        if ws_name not in ("workspace", "all"):
+            return ActionPlan(
+                intent="delete_workspace",
+                say=f"Deleting {ws_name} workspace",
+                steps=[PlanStep(
+                    tool="open_application",
+                    args={"app_name": f"__delete_workspace__:{ws_name}"},
+                    describe=f"Delete workspace {ws_name}",
+                )]
+            )
+
+    # List workspaces
+    if re.fullmatch(r"(?:show|list|get)?(?: all| my)? workspaces", t) or t == "workspaces":
+        return ActionPlan(
+            intent="list_workspaces",
+            say="Listing all workspaces",
+            steps=[PlanStep(
+                tool="open_application",
+                args={"app_name": "__list_workspaces__"},
+                describe="List workspaces",
             )]
         )
 
     # Workspace launch
-    m = re.fullmatch(r"(?:launch|open|start)(?: my)? (\w[\w -]*) workspace", t)
+    m = re.fullmatch(r"(?:launch|open|start)(?: my)? workspace (\w[\w -]*)", t) or \
+        re.fullmatch(r"(?:launch|open|start)(?: my)? (\w[\w -]*) workspace", t)
     if m:
-        return ActionPlan(intent="launch_workspace",
-                          say=f"Launching {m.group(1).strip()} workspace",
-                          steps=[PlanStep(tool="open_application",
-                                          args={"app_name": f"__workspace__:{m.group(1).strip()}"},
-                                          describe="Launch workspace")])
+        ws_name = m.group(1).strip()
+        if ws_name not in ("workspace", "desktop", "all"):
+            return ActionPlan(intent="launch_workspace",
+                              say=f"Launching {ws_name} workspace",
+                              steps=[PlanStep(tool="open_application",
+                                              args={"app_name": f"__workspace__:{ws_name}"},
+                                              describe="Launch workspace")])
 
     # Close application (e.g. "close spotify")
     m = re.fullmatch(r"close (?:the )?([a-zA-Z0-9_\-\. ]+)", t)
@@ -381,13 +429,16 @@ def execute_plan(plan: ActionPlan, history=None, query="",
         # Workspace, productivity mode, and restore steps are dispatched via the workspace manager
         args = dict(step.args)
         raw_app = str(args.get("app_name", ""))
-        if step.tool == "open_application" and raw_app.startswith(("__workspace__:", "__mode__:", "__restore__:")):
+        if step.tool == "open_application" and raw_app.startswith(("__workspace__:", "__mode__:", "__restore__:", "__save_workspace__:", "__delete_workspace__:", "__list_workspaces__")):
             if workspace_launcher:
                 res = workspace_launcher(raw_app)
                 res.setdefault("reversible", False)
                 tool_label = (
                     "activate_productivity_mode" if raw_app.startswith("__mode__:")
                     else "restore_workspace" if raw_app.startswith("__restore__:")
+                    else "capture_workspace" if raw_app.startswith("__save_workspace__:")
+                    else "delete_workspace" if raw_app.startswith("__delete_workspace__:")
+                    else "list_workspaces" if raw_app.startswith("__list_workspaces__")
                     else "launch_workspace"
                 )
                 res["tool"] = tool_label

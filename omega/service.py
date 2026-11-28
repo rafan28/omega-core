@@ -87,6 +87,20 @@ class OmegaService:
                 elif target.startswith("__restore__:"):
                     ws_name = target.split(":", 1)[1]
                     return wm.restore_workspace(ws_name)
+                elif target.startswith("__save_workspace__:"):
+                    ws_name = target.split(":", 1)[1]
+                    return wm.capture_workspace(ws_name)
+                elif target.startswith("__delete_workspace__:"):
+                    ws_name = target.split(":", 1)[1]
+                    return wm.delete_workspace(ws_name)
+                elif target == "__list_workspaces__":
+                    workspaces = wm.list_workspaces()
+                    names = [w["name"] for w in workspaces]
+                    return {
+                        "success": True,
+                        "workspaces": workspaces,
+                        "message": f"Saved workspaces: {', '.join(names) if names else 'None'}",
+                    }
                 elif target.startswith("__workspace__:"):
                     ws_name = target.split(":", 1)[1]
                     res = wm.launch_workspace(ws_name)
@@ -136,21 +150,142 @@ class OmegaService:
             return {"kind": "done", "success": True, "message": f"Recorded usage for {title}"}
 
         if itype == "ai":
-            return {"kind": "ai", "query": item.get("command", title)}
+            return {
+                "kind": "ai",
+                "query": item.get("command", title),
+                "action": item.get("action", ""),
+                "path": item.get("path", "") or item.get("target", ""),
+                "title": item.get("title", ""),
+                "file_name": item.get("file_name", "") or item.get("title", ""),
+            }
 
         if itype == "workspace":
-            name = item.get("command", "")
+            raw_cmd = item.get("command", "") or item.get("target", "") or item.get("title", "")
             try:
                 from jarvis.workspaces import WorkspaceManager
-                res = WorkspaceManager().launch_workspace(name)
-                n = res.get("apps_launched", 0)
-                self.history.record(tool="launch_workspace",
-                                    args={"name": name},
-                                    status="executed" if res.get("success") else "failed",
-                                    query=f"launch {name}")
-                return {"kind": "done", "success": res.get("success", False),
-                        "message": f"Workspace '{name}': {n} apps"}
+                wm = WorkspaceManager()
+                if raw_cmd == "__capture_preview__":
+                    return {
+                        "kind": "done",
+                        "view": "preview",
+                        "success": True,
+                        "message": "Opening workspace capture preview",
+                    }
+                elif raw_cmd == "__create_workspace__":
+                    return {
+                        "kind": "done",
+                        "view": "editor",
+                        "success": True,
+                        "message": "Opening workspace editor",
+                    }
+                elif raw_cmd.startswith("__save_workspace__:"):
+                    ws_name = raw_cmd.split(":", 1)[1].strip()
+                    res = wm.capture_workspace(ws_name)
+                    if hasattr(self, "search") and hasattr(self.search, "_fetch_workspaces"):
+                        self.search._fetch_workspaces()
+                        self.search._assemble()
+                    self.history.record(tool="capture_workspace",
+                                        args={"name": ws_name},
+                                        status="executed" if res.get("success") else "failed",
+                                        query=f"save workspace as {ws_name}")
+                    return {
+                        "kind": "done",
+                        "view": "progress",
+                        "success": res.get("success", False),
+                        "message": res.get("message") or f"Saved workspace '{ws_name}' ({res.get('apps_captured', 0)} apps).",
+                        "apps": res.get("apps", []),
+                        "result": res,
+                    }
+                elif raw_cmd.startswith("__restore__:"):
+                    ws_name = raw_cmd.split(":", 1)[1].strip()
+                    res = wm.restore_workspace(ws_name, reposition_windows=True, delay_between_apps=0.05)
+                    self.history.record(tool="restore_workspace",
+                                        args={"name": ws_name},
+                                        status="executed" if res.get("success") else "failed",
+                                        query=f"restore workspace {ws_name}")
+                    return {
+                        "kind": "done",
+                        "view": "progress",
+                        "success": res.get("success", False),
+                        "message": res.get("message") or f"Restored workspace '{ws_name}'.",
+                        "result": res,
+                        "details": res.get("details"),
+                    }
+                elif raw_cmd.startswith("__duplicate_workspace__:"):
+                    parts = raw_cmd.split(":", 2)
+                    old_ws = parts[1].strip()
+                    new_ws = parts[2].strip() if len(parts) > 2 else f"{old_ws}_copy"
+                    res = wm.duplicate_workspace(old_ws, new_ws)
+                    if hasattr(self, "search") and hasattr(self.search, "_fetch_workspaces"):
+                        self.search._fetch_workspaces()
+                        self.search._assemble()
+                    return {
+                        "kind": "done",
+                        "view": "list",
+                        "success": res.get("success", False),
+                        "message": res.get("message"),
+                        "result": res,
+                    }
+                elif raw_cmd.startswith("__rename_workspace__:"):
+                    parts = raw_cmd.split(":", 2)
+                    old_ws = parts[1].strip()
+                    new_ws = parts[2].strip()
+                    res = wm.rename_workspace(old_ws, new_ws)
+                    if hasattr(self, "search") and hasattr(self.search, "_fetch_workspaces"):
+                        self.search._fetch_workspaces()
+                        self.search._assemble()
+                    return {
+                        "kind": "done",
+                        "view": "list",
+                        "success": res.get("success", False),
+                        "message": res.get("message"),
+                        "result": res,
+                    }
+                elif raw_cmd.startswith("__delete_workspace__:"):
+                    ws_name = raw_cmd.split(":", 1)[1].strip()
+                    res = wm.delete_workspace(ws_name)
+                    if hasattr(self, "search") and hasattr(self.search, "_fetch_workspaces"):
+                        self.search._fetch_workspaces()
+                        self.search._assemble()
+                    self.history.record(tool="delete_workspace",
+                                        args={"name": ws_name},
+                                        status="executed" if res.get("success") else "failed",
+                                        query=f"delete workspace {ws_name}")
+                    return {
+                        "kind": "done",
+                        "view": "list",
+                        "success": res.get("success", False),
+                        "message": res.get("message") or f"Deleted workspace '{ws_name}'.",
+                    }
+                elif raw_cmd == "__list_workspaces__":
+                    workspaces = wm.list_workspaces()
+                    names = [w["name"] for w in workspaces]
+                    lines = [f"• {w['name']} ({w.get('app_count', 0)} apps)" for w in workspaces]
+                    msg = f"Saved Workspaces ({len(names)}):\n" + "\n".join(lines) if names else "No saved workspaces found."
+                    return {
+                        "kind": "done",
+                        "view": "list",
+                        "success": True,
+                        "workspaces": workspaces,
+                        "message": msg,
+                    }
+                else:
+                    ws_name = raw_cmd.replace("__workspace__:", "").strip()
+                    res = wm.restore_workspace(ws_name, reposition_windows=True, delay_between_apps=0.05)
+                    self.history.record(tool="restore_workspace",
+                                        args={"name": ws_name},
+                                        status="executed" if res.get("success") else "failed",
+                                        query=f"restore workspace {ws_name}")
+                    return {
+                        "kind": "done",
+                        "view": "progress",
+                        "success": res.get("success", False),
+                        "message": res.get("message") or f"Restored workspace '{ws_name}'.",
+                        "result": res,
+                        "details": res.get("details"),
+                    }
             except Exception as e:
+                logger.error(f"Workspace launch failed: {e}")
                 return {"kind": "done", "success": False, "message": str(e)}
 
         target = item.get("target") or item.get("path") or item.get("command", "")
@@ -183,7 +318,8 @@ class OmegaService:
 
         if itype in ("file", "folder"):
             # Check target first, then fallback to path if target is empty or invalid
-            eff_path = target if (target and os.path.exists(target)) else path
+            cand = target if (target and os.path.exists(target)) else path
+            eff_path = os.path.normpath(cand) if cand else ""
             res = self.execute_step("open_path", {"path": eff_path}, query=title)
             ok = res.get("success", False)
             return {

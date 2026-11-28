@@ -39,12 +39,66 @@ def list_windows():
     return out
 
 
+APP_PROCESS_ALIASES = {
+    "vs code": "code",
+    "vscode": "code",
+    "visual studio code": "code",
+    "terminal": "windowsterminal",
+    "windows terminal": "windowsterminal",
+    "wt": "windowsterminal",
+    "edge": "msedge",
+    "microsoft edge": "msedge",
+    "chrome": "chrome",
+    "google chrome": "chrome",
+    "brave": "brave",
+    "brave browser": "brave",
+    "chatgpt": "chatgpt",
+    "antigravity ide": "antigravity ide",
+    "antigravity": "antigravity",
+    "notepad": "notepad",
+    "spotify": "spotify",
+    "discord": "discord",
+    "steam": "steam",
+    "calculator": "calculatorapp",
+}
+
+
+def get_window_monitor(hwnd):
+    """Retrieve the monitor device name and bounds for a given window hwnd."""
+    if not _win() or not hwnd:
+        return None
+    try:
+        import win32api, win32con
+        hmon = win32api.MonitorFromWindow(hwnd, win32con.MONITOR_DEFAULTTONEAREST)
+        info = win32api.GetMonitorInfo(hmon)
+        return {
+            "device": info.get("Device", ""),
+            "monitor_rect": list(info.get("Monitor", [])),
+            "work_rect": list(info.get("Work", [])),
+            "is_primary": bool(info.get("Flags", 0) & 1),
+        }
+    except Exception:
+        return None
+
+
 def find_window(title_substring=None, app_name=None):
-    """Find the best-matching window hwnd by title substring or app name."""
+    """Find the best-matching window hwnd by title substring or app name with alias normalization."""
     if not _win():
         return None
+
+    # Attach to desktop station
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        h_desk = user32.OpenDesktopW("default", 0, False, 0x01FF)
+        if h_desk:
+            user32.SetThreadDesktop(h_desk)
+    except Exception:
+        pass
+
     t = (title_substring or "").lower()
-    a = (app_name or "").lower().replace(".exe", "")
+    raw_a = (app_name or "").lower().replace(".exe", "").strip()
+    target_pname = APP_PROCESS_ALIASES.get(raw_a, raw_a)
     match = None
 
     def cb(hwnd, _):
@@ -56,12 +110,32 @@ def find_window(title_substring=None, app_name=None):
         title = win32gui.GetWindowText(hwnd)
         if not title:
             return
-        if t and t in title.lower():
+        lower_title = title.lower()
+        if t and t in lower_title:
             match = hwnd
-        elif a and a in title.lower():
+            return
+        if raw_a and raw_a in lower_title:
             match = hwnd
+            return
+        if target_pname and target_pname in lower_title:
+            match = hwnd
+            return
+        if raw_a or target_pname:
+            try:
+                import win32process, psutil
+                _, pid = win32process.GetWindowThreadProcessId(hwnd)
+                pname = psutil.Process(pid).name().lower().replace(".exe", "")
+                if pname in (raw_a, target_pname) or raw_a in pname or target_pname in pname or pname in raw_a:
+                    rect = win32gui.GetWindowRect(hwnd)
+                    if rect[2] - rect[0] > 100 and rect[3] - rect[1] > 100:
+                        match = hwnd
+            except Exception:
+                pass
 
-    win32gui.EnumWindows(cb, None)
+    try:
+        win32gui.EnumWindows(cb, None)
+    except Exception:
+        pass
     return match
 
 
@@ -91,45 +165,45 @@ def _apply(hwnd, show_cmd=None, geom=None, close=False):
         return {"success": False, "error": str(e), "verification": {}, "reversible": False}
 
 
-def minimize_window(title=None, app=None):
-    hwnd = find_window(title, app)
-    if not hwnd:
+def minimize_window(title=None, app=None, hwnd=None):
+    target_hwnd = hwnd or find_window(title, app)
+    if not target_hwnd:
         return {"success": False, "error": "Window not found.", "reversible": False}
-    res = _apply(hwnd, show_cmd=win32con.SW_MINIMIZE)
-    res["data"] = {"hwnd": hwnd, "op": "minimize"}
+    res = _apply(target_hwnd, show_cmd=win32con.SW_MINIMIZE)
+    res["data"] = {"hwnd": target_hwnd, "op": "minimize"}
     return res
 
 
-def maximize_window(title=None, app=None):
-    hwnd = find_window(title, app)
-    if not hwnd:
+def maximize_window(title=None, app=None, hwnd=None):
+    target_hwnd = hwnd or find_window(title, app)
+    if not target_hwnd:
         return {"success": False, "error": "Window not found.", "reversible": False}
-    res = _apply(hwnd, show_cmd=win32con.SW_MAXIMIZE)
-    res["data"] = {"hwnd": hwnd, "op": "maximize"}
+    res = _apply(target_hwnd, show_cmd=win32con.SW_MAXIMIZE)
+    res["data"] = {"hwnd": target_hwnd, "op": "maximize"}
     return res
 
 
-def restore_window(title=None, app=None):
-    hwnd = find_window(title, app)
-    if not hwnd:
+def restore_window(title=None, app=None, hwnd=None):
+    target_hwnd = hwnd or find_window(title, app)
+    if not target_hwnd:
         return {"success": False, "error": "Window not found.", "reversible": False}
-    res = _apply(hwnd, show_cmd=win32con.SW_RESTORE)
-    res["data"] = {"hwnd": hwnd, "op": "restore"}
+    res = _apply(target_hwnd, show_cmd=win32con.SW_RESTORE)
+    res["data"] = {"hwnd": target_hwnd, "op": "restore"}
     return res
 
 
-def focus_window(title=None, app=None):
-    hwnd = find_window(title, app)
-    if not hwnd:
+def focus_window(title=None, app=None, hwnd=None):
+    target_hwnd = hwnd or find_window(title, app)
+    if not target_hwnd:
         return {"success": False, "error": "Window not found.", "reversible": False}
     try:
-        win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
-        win32gui.SetForegroundWindow(hwnd)
+        win32gui.ShowWindow(target_hwnd, win32con.SW_SHOW)
+        win32gui.SetForegroundWindow(target_hwnd)
         return {
             "success": True,
-            "data": {"hwnd": hwnd, "op": "focus"},
+            "data": {"hwnd": target_hwnd, "op": "focus"},
             "verification": {
-                "foreground": win32gui.GetForegroundWindow() == hwnd,
+                "foreground": win32gui.GetForegroundWindow() == target_hwnd,
                 "verified": True,
             },
             "reversible": False,
@@ -138,19 +212,19 @@ def focus_window(title=None, app=None):
         return {"success": False, "error": str(e), "reversible": False}
 
 
-def move_window(x=None, y=None, title=None, app=None, width=None, height=None):
+def move_window(x=None, y=None, title=None, app=None, width=None, height=None, hwnd=None):
     """Move and/or resize a window. Screen coordinates, physical pixels."""
-    hwnd = find_window(title, app)
-    if not hwnd:
+    target_hwnd = hwnd or find_window(title, app)
+    if not target_hwnd:
         return {"success": False, "error": "Window not found.", "reversible": False}
     try:
-        l, t, r, b = win32gui.GetWindowRect(hwnd)
+        l, t, r, b = win32gui.GetWindowRect(target_hwnd)
         new_x = x if x is not None else l
         new_y = y if y is not None else t
         new_w = width if width else (r - l)
         new_h = height if height else (b - t)
-        res = _apply(hwnd, geom=(new_x, new_y, new_w, new_h))
-        res["data"] = {"hwnd": hwnd, "op": "move", "rect": [new_x, new_y, new_w, new_h]}
+        res = _apply(target_hwnd, geom=(new_x, new_y, new_w, new_h))
+        res["data"] = {"hwnd": target_hwnd, "op": "move", "rect": [new_x, new_y, new_w, new_h]}
         return res
     except Exception as e:
         return {"success": False, "error": str(e), "reversible": False}

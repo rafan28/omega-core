@@ -33,20 +33,28 @@ _CACHE_TTL = 3600 * 6  # 6 hours
 
 
 def _resolve_lnk(path):
-    """Resolve a .lnk shortcut to its target path via COM (Windows only).
-    COM is imported lazily and never during tests/unit usage."""
-    if not path.lower().endswith(".lnk"):
+    """Resolve a .lnk shortcut to its target path via COM / WScript.Shell (Windows only).
+    COM is imported lazily and never during module import."""
+    if not path or not path.lower().endswith(".lnk"):
         return None
     try:
-        import comtypes.client
-        shell = comtypes.client.CreateObject("WScript.Shell")
+        import win32com.client
+        shell = win32com.client.Dispatch("WScript.Shell")
         shortcut = shell.CreateShortcut(path)
-        target = shortcut.Targetpath
+        target = shortcut.TargetPath or ""
         icon = shortcut.IconLocation or ""
-        shell.Release()
-        return {"target": target or "", "icon": icon}
+        return {"target": target, "icon": icon}
     except Exception:
-        return None
+        try:
+            import comtypes.client
+            import comtypes.client.dynamic
+            shell = comtypes.client.dynamic.Dispatch("WScript.Shell")
+            shortcut = shell.CreateShortcut(path)
+            target = shortcut.TargetPath or ""
+            icon = shortcut.IconLocation or ""
+            return {"target": target, "icon": icon}
+        except Exception:
+            return None
 
 
 class SearchService:
@@ -80,6 +88,7 @@ class SearchService:
             pass
 
         try:
+            self._fetch_workspaces()
             self._scan_recent_files()
             self._scan_desktop()
             self._scan_user_directories()
@@ -211,12 +220,22 @@ class SearchService:
                 "keywords": ["week", "summarize my week", "weekly", "activity this week", "what did i do this week"],
             },
             {
-                "id": "ai_explain_doc",
-                "title": "Explain this document",
+                "id": "ai_summarize_doc",
+                "title": "Summarize this file",
                 "type": "ai",
                 "sub": "AI Document Analysis",
-                "command": "explain this document",
-                "keywords": ["explain", "document", "pdf", "analyze", "file analysis", "paper"],
+                "command": "summarize this file",
+                "action": "summarize",
+                "keywords": ["summarize", "summary", "document", "file", "pdf", "docx", "analyze", "overview", "recap"],
+            },
+            {
+                "id": "ai_explain_doc",
+                "title": "Explain this file",
+                "type": "ai",
+                "sub": "AI Document Analysis",
+                "command": "explain this file",
+                "action": "explain",
+                "keywords": ["explain", "explanation", "document", "file", "pdf", "docx", "analyze", "breakdown", "understand", "paper"],
             },
         ]
 
@@ -327,17 +346,33 @@ class SearchService:
         out = []
         if os.path.isdir(recent):
             try:
-                for f in sorted(os.listdir(recent), key=lambda x: -os.path.getmtime(os.path.join(recent, x)))[:120]:
+                for f in sorted(os.listdir(recent), key=lambda x: -os.path.getmtime(os.path.join(recent, x)))[:150]:
                     if not f.lower().endswith(".lnk"):
                         continue
                     name = f[:-4]
-                    p = os.path.join(recent, f)
+                    p = os.path.normpath(os.path.join(recent, f))
                     info = _resolve_lnk(p)
+                    target = (info or {}).get("target", "")
+
+                    # If target is resolved, verify it exists on disk. Skip stale shortcuts.
+                    if target:
+                        norm_target = os.path.normpath(target)
+                        if not os.path.exists(norm_target):
+                            continue
+                        actual_path = norm_target
+                    else:
+                        actual_path = p
+
+                    is_dir = os.path.isdir(actual_path)
                     out.append({
-                        "id": f"file_{name}", "title": name, "type": "file",
-                        "sub": "Recent File", "path": p,
-                        "target": (info or {}).get("target", ""),
-                        "command": p, "icon": (info or {}).get("icon", ""),
+                        "id": f"file_{name}",
+                        "title": name,
+                        "type": "folder" if is_dir else "file",
+                        "sub": "Folder" if is_dir else "Recent File",
+                        "path": actual_path,
+                        "target": actual_path,
+                        "command": actual_path,
+                        "icon": (info or {}).get("icon", ""),
                         "keywords": [name.lower()] + name.lower().split(),
                     })
             except Exception as e:
@@ -345,20 +380,30 @@ class SearchService:
         self.recent_files = out
 
     def _scan_desktop(self):
-        desktop = os.path.expanduser("~/Desktop")
+        desktop = os.path.normpath(os.path.expanduser("~/Desktop"))
         out = []
         if os.path.isdir(desktop):
             try:
                 for f in os.listdir(desktop):
                     if f.startswith(".") or f.lower() == "desktop.ini":
                         continue
-                    p = os.path.join(desktop, f)
+                    p = os.path.normpath(os.path.join(desktop, f))
                     is_dir = os.path.isdir(p)
+                    actual_path = p
+                    if p.lower().endswith(".lnk"):
+                        info = _resolve_lnk(p)
+                        if info and info.get("target") and os.path.exists(info["target"]):
+                            actual_path = os.path.normpath(info["target"])
+                            is_dir = os.path.isdir(actual_path)
+
                     out.append({
-                        "id": f"desk_{f}", "title": f,
+                        "id": f"desk_{f}",
+                        "title": f if not f.lower().endswith(".lnk") else f[:-4],
                         "type": "folder" if is_dir else "file",
                         "sub": "Folder" if is_dir else "File",
-                        "path": p, "command": p,
+                        "path": actual_path,
+                        "target": actual_path,
+                        "command": actual_path,
                         "keywords": [f.lower()] + f.lower().split(),
                     })
             except Exception:
@@ -368,62 +413,81 @@ class SearchService:
     def _scan_user_directories(self):
         """Index user Documents, Downloads, and current workspace folders/files."""
         dirs_to_scan = [
-            os.path.expanduser("~/Documents"),
-            os.path.expanduser("~/Downloads"),
-            os.getcwd(),
+            os.path.normpath(os.path.expanduser("~/Documents")),
+            os.path.normpath(os.path.expanduser("~/Downloads")),
+            os.path.normpath(os.getcwd()),
         ]
         skip_names = {
             "node_modules", ".git", "__pycache__", "target", "venv", ".venv",
-            "dist", ".gemini", "desktop.ini", "$recycle.bin",
+            "dist", ".gemini", "desktop.ini", "$recycle.bin", "appdata",
         }
         out = []
-        for d in dirs_to_scan:
-            if not os.path.isdir(d):
+        for base_d in dirs_to_scan:
+            if not os.path.isdir(base_d):
                 continue
             try:
-                for entry in os.scandir(d):
-                    name = entry.name
-                    if name.startswith(".") or name.lower() in skip_names:
+                for root, dirs, files in os.walk(base_d):
+                    dirs[:] = [d for d in dirs if not d.startswith(".") and d.lower() not in skip_names]
+                    rel = os.path.relpath(root, base_d)
+                    depth = 0 if rel == "." else len(rel.split(os.sep))
+                    if depth > 2:
+                        dirs[:] = []
                         continue
-                    try:
-                        is_dir = entry.is_dir(follow_symlinks=False)
-                        p = entry.path
-                        nl = name.lower()
+
+                    if depth <= 1:
+                        for d in dirs:
+                            dp = os.path.normpath(os.path.join(root, d))
+                            out.append({
+                                "id": f"usr_dir_{abs(hash(dp)) % 10000000}",
+                                "title": d,
+                                "type": "folder",
+                                "sub": "Folder",
+                                "path": dp,
+                                "target": dp,
+                                "command": dp,
+                                "keywords": [d.lower()] + d.lower().replace("_", " ").replace("-", " ").split(),
+                            })
+
+                    for f in files:
+                        if f.startswith(".") or f.lower() in skip_names:
+                            continue
+                        fp = os.path.normpath(os.path.join(root, f))
+                        nl = f.lower()
                         out.append({
-                            "id": f"usr_{'dir' if is_dir else 'file'}_{nl.replace(' ', '_')[:32]}",
-                            "title": name,
-                            "type": "folder" if is_dir else "file",
-                            "sub": "Folder" if is_dir else "Document",
-                            "path": p,
-                            "target": p,
-                            "command": p,
+                            "id": f"usr_file_{abs(hash(fp)) % 10000000}",
+                            "title": f,
+                            "type": "file",
+                            "sub": "Document",
+                            "path": fp,
+                            "target": fp,
+                            "command": fp,
                             "keywords": [nl] + nl.replace("_", " ").replace("-", " ").split(),
                         })
-                    except Exception:
-                        continue
             except Exception as e:
-                logger.debug(f"Scan user directory skipped ({d}): {e}")
+                logger.debug(f"Scan user directory skipped ({base_d}): {e}")
         self.user_dir_items = out
 
     def _fetch_workspaces(self):
         try:
-            import requests
-            res = requests.get(f"{self.api_url}/workspaces/",
-                               headers={"X-API-Key": self.api_key}, timeout=2)
-            if res.status_code == 200:
-                data = res.json().get("workspaces") or []
-                self.workspace_items = [
-                    {
-                        "id": f"ws_{w.get('name')}",
-                        "title": f"{str(w.get('name', '')).capitalize()} Workspace",
-                        "type": "workspace", "sub": "Workspace",
-                        "path": "", "command": w.get("name", ""),
-                        "keywords": [str(w.get("name", "")).lower(), "workspace"],
-                    }
-                    for w in data
-                ]
-        except Exception:
-            self.workspace_items = []
+            from jarvis.workspaces import WorkspaceManager
+            data = WorkspaceManager().list_workspaces()
+        except Exception as e:
+            logger.error(f"Failed to fetch workspaces from database: {e}")
+            data = []
+
+        self.workspace_items = [
+            {
+                "id": f"ws_{w.get('name')}",
+                "title": f"{str(w.get('name', '')).capitalize()} Workspace",
+                "type": "workspace",
+                "sub": f"Workspace ({w.get('app_count', 0)} apps)" if w.get("app_count") else "Workspace",
+                "path": "",
+                "command": f"__restore__:{w.get('name', '')}",
+                "target": w.get("name", ""),
+                "keywords": [str(w.get("name", "")).lower(), "workspace"] + [a.lower() for a in (w.get("apps") or [])],
+            }
+            for w in data
+        ]
 
     def _assemble(self):
         raw = (
@@ -491,6 +555,200 @@ class SearchService:
         usage = self.history.usage_map()
         scored = []
 
+        # Workspace save / snapshot intent
+        save_m = re.match(r"^(?:save|snapshot|capture)(?:\s+(?:my|the|current))?\s+(?:desktop|workspace|state)(?:\s+as\s+(\w[\w\s-]*))?$", q) or \
+                 re.match(r"^save(?:\s+current)?\s+(?:workspace|state)(?:\s+as)?\s+(\w[\w\s-]*)$", q)
+        if save_m:
+            raw_target = save_m.group(1)
+            if raw_target and raw_target.strip() not in ("state", "desktop", "workspace", "current"):
+                ws_name = raw_target.strip()
+                scored.append((
+                    220,
+                    {
+                        "id": f"ws_cmd_save_{ws_name}",
+                        "title": f"Save Workspace as '{ws_name}'",
+                        "type": "workspace",
+                        "sub": "Workspace Command · Save current desktop state",
+                        "command": f"__save_workspace__:{ws_name}",
+                        "target": ws_name,
+                        "path": "",
+                        "keywords": [q, "workspace", "save", ws_name.lower()],
+                    }
+                ))
+            else:
+                scored.append((
+                    220,
+                    {
+                        "id": "ws_cmd_capture_preview",
+                        "title": "Save Desktop State · Name & Review Windows",
+                        "type": "workspace",
+                        "sub": "Workspace Command · Preview open applications and confirm name",
+                        "command": "__capture_preview__",
+                        "target": "capture_preview",
+                        "path": "",
+                        "keywords": [q, "workspace", "save state", "capture desktop"],
+                    }
+                ))
+
+        # Manual workspace creation intent
+        create_m = re.match(r"^(?:create|new|add)\s+(?:a\s+)?workspace$", q)
+        if create_m:
+            scored.append((
+                270,
+                {
+                    "id": "ws_cmd_create",
+                    "title": "Create Workspace · Open Workspace Editor",
+                    "type": "workspace",
+                    "sub": "Workspace Command · Search apps, configure args, and build profile",
+                    "command": "__create_workspace__",
+                    "target": "create_workspace",
+                    "path": "",
+                    "keywords": [q, "workspace", "create", "new"],
+                }
+            ))
+
+        # Workspace list intent
+        list_m = re.match(r"^(?:show|list|get|view)?\s*(?:all\s+|my\s+)?workspaces$", q)
+        if list_m or q in ("workspaces", "my workspaces", "list workspaces", "list all workspaces"):
+            scored.append((
+                220,
+                {
+                    "id": "ws_cmd_list",
+                    "title": "List All Saved Workspaces",
+                    "type": "workspace",
+                    "sub": "Workspace Command · View, edit, duplicate, and restore profiles",
+                    "command": "__list_workspaces__",
+                    "target": "all",
+                    "path": "",
+                    "keywords": [q, "workspace", "list"],
+                }
+            ))
+            try:
+                self._fetch_workspaces()
+                for ws_item in self.workspace_items:
+                    scored.append((195, ws_item))
+            except Exception:
+                pass
+
+        # Workspace restore intent
+        restore_m = re.match(r"^(?:restore|launch|open)(?:\s+(?:my|the))?(?:\s+workspace)?\s+(\w[\w\s-]*?)(?:\s+workspace)?$", q) or \
+                    re.match(r"^(\w[\w\s-]*?)\s+workspace$", q)
+        if restore_m:
+            ws_name = restore_m.group(1).strip()
+            if ws_name and ws_name.lower() not in ("workspace", "desktop", "all", "create", "new", "save", "delete", "list", "show", "get"):
+                scored.append((
+                    250,
+                    {
+                        "id": f"ws_cmd_restore_{ws_name}",
+                        "title": f"Restore Workspace '{ws_name}'",
+                        "type": "workspace",
+                        "sub": "Workspace Command · Launch and reposition windows",
+                        "command": f"__restore__:{ws_name}",
+                        "target": ws_name,
+                        "path": "",
+                        "keywords": [q, "workspace", "restore", ws_name.lower()],
+                    }
+                ))
+
+        # Check if query directly matches a workspace name (e.g. user typed "coding" or "study")
+        try:
+            for ws_item in self.workspace_items:
+                ws_target = str(ws_item.get("target", "")).lower()
+                ws_title = str(ws_item.get("title", "")).lower()
+                if q == ws_target or q == ws_title or q == f"{ws_target} workspace" or q == f"workspace {ws_target}":
+                    scored.append((250, ws_item))
+        except Exception:
+            pass
+
+        # Workspace duplicate intent
+        dup_m = re.match(r"^duplicate(?:\s+(?:my|the))?(?:\s+workspace)?\s+(\w[\w\s-]*?)(?:\s+workspace)?$", q)
+        if dup_m:
+            ws_name = dup_m.group(1).strip()
+            if ws_name and ws_name not in ("workspace", "desktop", "all"):
+                scored.append((
+                    220,
+                    {
+                        "id": f"ws_cmd_dup_{ws_name}",
+                        "title": f"Duplicate Workspace '{ws_name}'",
+                        "type": "workspace",
+                        "sub": "Workspace Command · Create a copy of this workspace",
+                        "command": f"__duplicate_workspace__:{ws_name}:{ws_name}_copy",
+                        "target": ws_name,
+                        "path": "",
+                        "keywords": [q, "workspace", "duplicate", ws_name.lower()],
+                    }
+                ))
+
+        # Workspace delete intent
+        delete_m = re.match(r"^delete(?:\s+(?:my|the))?(?:\s+workspace)?\s+(\w[\w\s-]*?)(?:\s+workspace)?$", q)
+        if delete_m:
+            ws_name = delete_m.group(1).strip()
+            if ws_name and ws_name not in ("workspace", "desktop", "all"):
+                scored.append((
+                    220,
+                    {
+                        "id": f"ws_cmd_delete_{ws_name}",
+                        "title": f"Delete Workspace '{ws_name}'",
+                        "type": "workspace",
+                        "sub": "Workspace Command · Remove workspace and snapshots",
+                        "command": f"__delete_workspace__:{ws_name}",
+                        "target": ws_name,
+                        "path": "",
+                        "keywords": [q, "workspace", "delete", ws_name.lower()],
+                    }
+                ))
+
+        # Document analysis intent (e.g., "explain paper.pdf", "summarize report.docx", "explain this file")
+        doc_intent_match = re.match(r"^(summarize|explain)\s+(?:this\s+)?(?:file|doc|document)?\s*(.*)$", q)
+        if doc_intent_match:
+            action_type = doc_intent_match.group(1).lower()
+            target_file_query = doc_intent_match.group(2).strip()
+
+            if not target_file_query or target_file_query in ("file", "document", "this file", "this document"):
+                action_title = "Summarize this file" if action_type == "summarize" else "Explain this file"
+                scored.append((
+                    195,
+                    {
+                        "id": f"ai_{action_type}_doc_generic",
+                        "title": action_title,
+                        "type": "ai",
+                        "sub": "AI Document Analysis · Choose or search for a file",
+                        "command": f"{action_type} this file",
+                        "action": action_type,
+                        "path": "",
+                        "target": "",
+                        "keywords": [q, action_type, "document", "file"],
+                    }
+                ))
+            else:
+                # Find matching files in pool
+                matching_files = [
+                    item for item in pool
+                    if item.get("type") in ("file", "folder") and (
+                        target_file_query in item.get("_title_lower", "") or
+                        target_file_query in item.get("path", "").lower()
+                    )
+                ]
+                for mf in matching_files[:3]:
+                    f_title = mf.get("title", "")
+                    f_path = mf.get("path") or mf.get("target") or ""
+                    verb = "Summarize" if action_type == "summarize" else "Explain"
+                    scored.append((
+                        190,
+                        {
+                            "id": f"ai_doc_{action_type}_{abs(hash(f_path)) % 100000}",
+                            "title": f"{verb} {f_title}",
+                            "type": "ai",
+                            "sub": f"AI Document Analysis · {f_path}",
+                            "command": f"{action_type} {f_path}",
+                            "action": action_type,
+                            "path": f_path,
+                            "target": f_path,
+                            "file_name": f_title,
+                            "keywords": [q, action_type, f_title.lower()],
+                        }
+                    ))
+
         # Action intent prefixes (e.g., "open chrome", "launch vscode")
         action_target = None
         for pfx in ("open ", "launch ", "start ", "run "):
@@ -519,12 +777,12 @@ class SearchService:
                 }
             ))
 
-        # Check if query matches any previous search in history
+        # Check if query matches any previous search in history (modest score so real files and apps outrank history)
         try:
             for rq in self.history.get_recent_queries(limit=10):
                 if q in rq.lower():
                     scored.append((
-                        110,
+                        45,
                         {
                             "id": f"hist_{rq}",
                             "title": rq,

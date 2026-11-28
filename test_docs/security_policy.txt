@@ -1,0 +1,17 @@
+OMEGA ENTERPRISE SECURITY POLICY 2026
+
+1. Purpose and Scope
+This policy mandates multi-factor authentication (MFA) and least-privilege access across all production infrastructure.
+
+2. Password and Key Requirements
+- Passwords must be at least 16 characters in length and rotated every 90 days.
+- SSH keys must use Ed25519 or RSA with a minimum 4096-bit key length.
+- Hardcoded secrets and plaintext credentials in source repositories are strictly prohibited.
+
+3. Incident Response and Metrics
+- All security alerts must be triaged within 15 minutes of trigger generation.
+- Critical vulnerabilities require remediation within 24 hours.
+- Penetration testing is conducted bi-annually with a target of zero critical findings.
+
+4. Enforcement
+Violations will result in immediate credential revocation and disciplinary review.
