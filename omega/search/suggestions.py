@@ -230,6 +230,7 @@ class UnifiedWebSuggestionProvider(SuggestionProvider):
                                     "target": it.get("target", ""),
                                     "command": it.get("command", ""),
                                     "id": it.get("id", ""),
+                                    "icon": it.get("icon", ""),
                                     "query": title,
                                     "is_strong_match": t_lower.startswith(clean_q),
                                 })

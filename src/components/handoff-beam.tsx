@@ -498,8 +498,8 @@ export function HandoffBeam({
     e.now += dtIn;
     const t = L.reduce ? STATIC_CLOCK : e.clock;
 
-    const cssW = L.cssW || 648;
-    const cssH = L.cssH || 84;
+    const cssW = L.cssW || 620;
+    const cssH = L.cssH || 80;
     if (cssW <= 0 || cssH <= 0) return;
 
     const inputActive = e.now >= e.inputAt && e.now - e.inputAt < 4;

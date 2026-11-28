@@ -274,7 +274,7 @@ body {
 
 .omega-search-input {
   width: 100%;
-  height: 100%;
+  height: 38px;
   background: transparent;
   border: none;
   outline: none;
@@ -284,11 +284,9 @@ body {
   font-weight: 450;
   letter-spacing: -0.015em;
   caret-color: #ec5c13;
-  line-height: 1;
+  line-height: 38px;
   padding: 0;
   margin: 0;
-  display: flex;
-  align-items: center;
 }
 
 .omega-search-input::placeholder {
@@ -300,7 +298,10 @@ body {
 
 .omega-inline-ghost-text {
   position: absolute;
-  inset: 0;
+  top: 50%;
+  left: 0;
+  right: 0;
+  transform: translateY(-50%);
   pointer-events: none;
   display: flex;
   align-items: center;
@@ -308,7 +309,7 @@ body {
   font-size: 17px;
   font-weight: 450;
   letter-spacing: -0.015em;
-  line-height: 1;
+  line-height: 38px;
   white-space: pre;
   overflow: hidden;
 }
@@ -528,13 +529,94 @@ body {
   width: 30px;
   height: 30px;
   border-radius: 8px;
-  background: rgba(255, 255, 255, 0.05);
+  background: rgba(255, 255, 255, 0.04);
   border: 1px solid rgba(255, 255, 255, 0.06);
   display: flex;
   align-items: center;
   justify-content: center;
   font-size: 14px;
   flex-shrink: 0;
+  transition: background var(--dur-fast), border-color var(--dur-fast);
+}
+
+.result-icon--has-img,
+.result-icon--app {
+  background: rgba(255, 255, 255, 0.02);
+  border-color: rgba(255, 255, 255, 0.04);
+}
+
+.result-app-icon {
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+  border-radius: 4px;
+  display: block;
+}
+
+.tabler-result-icon {
+  width: 18px;
+  height: 18px;
+  display: block;
+  stroke-width: 1.8;
+  color: #94a3b8;
+  flex-shrink: 0;
+}
+
+/* Subtle, refined category accents (clean geometry, no garish boxes) */
+.tabler-icon--pdf {
+  color: #f87171;
+}
+
+.tabler-icon--doc {
+  color: #60a5fa;
+}
+
+.tabler-icon--xls {
+  color: #34d399;
+}
+
+.tabler-icon--ppt {
+  color: #fb923c;
+}
+
+.tabler-icon--text {
+  color: #cbd5e1;
+}
+
+.tabler-icon--folder {
+  color: #fbbf24;
+}
+
+.tabler-icon--url {
+  color: #38bdf8;
+}
+
+.tabler-icon--history {
+  color: #94a3b8;
+}
+
+.tabler-icon--bookmark {
+  color: #f59e0b;
+}
+
+.tabler-icon--settings {
+  color: #a78bfa;
+}
+
+.tabler-icon--action {
+  color: #ec5c13;
+}
+
+.tabler-icon--workspace {
+  color: #818cf8;
+}
+
+.tabler-icon--ai {
+  color: #ec5c13;
+}
+
+.tabler-icon--app {
+  color: #10b981;
 }
 
 .result-text {

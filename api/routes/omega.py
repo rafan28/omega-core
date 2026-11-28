@@ -86,6 +86,28 @@ async def get_suggestions(q: str = "", limit: int = 6, request: Request = None):
         return {"query": q, "suggestions": []}
 
 
+@router.get("/icon")
+async def get_app_icon(path: str = ""):
+    """Retrieve raw PNG icon for an executable, shortcut, or shell target."""
+    if not path:
+        raise HTTPException(status_code=400, detail="Missing path parameter")
+    try:
+        from omega.computer.icons import get_icon_png_bytes
+        png = get_icon_png_bytes(path)
+        if not png:
+            raise HTTPException(status_code=404, detail="Icon not found")
+        from fastapi.responses import Response
+        return Response(
+            content=png,
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=604800"},
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @router.post("/router")
 async def classify(req: TextRequest):
     """Classify the query mode. Deterministic; never blocks on the LLM."""

@@ -10,6 +10,24 @@ import type { SearchItem, HotkeyConfig, InteractionMode, WebSuggestion, ActiveFi
 import { MorphOrb } from "./components/MorphOrb";
 import { HandoffBeam, type BeamPhase } from "./components/handoff-beam";
 import { WorkspaceView, type WorkspaceSubView } from "./components/WorkspaceView";
+import {
+  IconFileTypePdf,
+  IconFileTypeDoc,
+  IconFileTypeXls,
+  IconFileTypePpt,
+  IconFileText,
+  IconFile,
+  IconFolder,
+  IconWorld,
+  IconClock,
+  IconSettings,
+  IconBolt,
+  IconLayoutDashboard,
+  IconAppWindow,
+  IconSparkles,
+  IconSearch,
+  IconBookmark,
+} from "@tabler/icons-react";
 
 export default function App() {
   const [mode, setMode] = useState<InteractionMode>("launcher");
@@ -1028,8 +1046,8 @@ export default function App() {
                             setSelectedIndex(i);
                           }}
                         >
-                          <div className={`result-icon ${iconClassFor(item.type)}`}>
-                            {renderIcon(item.type)}
+                          <div className={`result-icon ${iconClassFor(item)}`}>
+                            {renderItemIcon(item)}
                           </div>
                           <div className="result-text">
                             <div className="result-title">
@@ -1064,8 +1082,8 @@ export default function App() {
                               setSelectedIndex(i);
                             }}
                           >
-                            <div className={`result-icon ${iconClassFor(item.type)}`}>
-                              {renderIcon(item.type)}
+                            <div className={`result-icon ${iconClassFor(item)}`}>
+                              {renderItemIcon(item)}
                             </div>
                             <div className="result-text">
                               <div className="result-title">
@@ -1177,11 +1195,14 @@ export default function App() {
   );
 }
 
-function iconClassFor(type: string): string {
+function iconClassFor(item: SearchItem | WebSuggestion): string {
+  const type = item.type;
+  if (type === "app") {
+    return "result-icon--app";
+  }
   switch (type) {
     case "history": return "web-history-icon";
     case "bookmark": return "web-bookmark-icon";
-    case "app": return "web-app-icon";
     case "url": return "web-url-icon";
     case "file": return "item-file-icon";
     case "folder": return "item-folder-icon";
@@ -1225,93 +1246,110 @@ function badgeLabelFor(type: string, currentMode: InteractionMode): string {
   }
 }
 
-function renderIcon(type: string) {
-  if (type === "ai") {
-    return (
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83" />
-      </svg>
-    );
+function ResultAppIcon({ item }: { item: SearchItem | WebSuggestion }) {
+  const [imgError, setImgError] = useState(false);
+  const iconSrc = item.icon && item.icon.startsWith("data:image/")
+    ? item.icon
+    : (item.path || item.target)
+      ? `http://127.0.0.1:8000/omega/icon?path=${encodeURIComponent(item.path || item.target || "")}`
+      : null;
+
+  if (!iconSrc || imgError) {
+    return <IconAppWindow size={18} stroke={1.8} className="tabler-result-icon tabler-icon--app" />;
   }
-  if (type === "file") {
-    return (
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-        <polyline points="14 2 14 8 20 8" />
-        <line x1="16" y1="13" x2="8" y2="13" />
-        <line x1="16" y1="17" x2="8" y2="17" />
-      </svg>
-    );
-  }
-  if (type === "folder") {
-    return (
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
-      </svg>
-    );
-  }
-  if (type === "action") {
-    return (
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-        <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
-      </svg>
-    );
-  }
-  if (type === "settings") {
-    return (
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-        <circle cx="12" cy="12" r="3" />
-        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
-      </svg>
-    );
-  }
-  if (type === "workspace") {
-    return (
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-        <rect x="2" y="7" width="20" height="14" rx="2" ry="2" />
-        <path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16" />
-      </svg>
-    );
-  }
-  if (type === "history") {
-    return (
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-        <circle cx="12" cy="12" r="10" />
-        <line x1="2" y1="12" x2="22" y2="12" />
-        <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
-      </svg>
-    );
-  }
-  if (type === "bookmark") {
-    return (
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-        <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
-      </svg>
-    );
-  }
-  if (type === "app") {
-    return (
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-        <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
-        <line x1="8" y1="21" x2="16" y2="21" />
-        <line x1="12" y1="17" x2="12" y2="21" />
-      </svg>
-    );
-  }
-  if (type === "url") {
-    return (
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
-        <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
-      </svg>
-    );
-  }
+
   return (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx="11" cy="11" r="8" />
-      <line x1="21" y1="21" x2="16.65" y2="16.65" />
-    </svg>
+    <img
+      src={iconSrc}
+      alt=""
+      className="result-app-icon"
+      loading="lazy"
+      onError={() => setImgError(true)}
+    />
   );
+}
+
+function renderItemIcon(item: SearchItem | WebSuggestion) {
+  const type = item.type;
+
+  // 1. Applications: render real extracted Windows icon if available
+  if (type === "app") {
+    return <ResultAppIcon item={item} />;
+  }
+
+  // 2. Files: discriminate by file extension for accurate Tabler file types
+  if (type === "file") {
+    const rawTarget = (item.path || item.target || ("file_name" in item && item.file_name) || item.title || "").toLowerCase();
+    if (rawTarget.endsWith(".pdf")) {
+      return <IconFileTypePdf size={18} stroke={1.8} className="tabler-result-icon tabler-icon--pdf" />;
+    }
+    if (rawTarget.endsWith(".doc") || rawTarget.endsWith(".docx") || rawTarget.endsWith(".rtf") || rawTarget.endsWith(".odt")) {
+      return <IconFileTypeDoc size={18} stroke={1.8} className="tabler-result-icon tabler-icon--doc" />;
+    }
+    if (rawTarget.endsWith(".xls") || rawTarget.endsWith(".xlsx") || rawTarget.endsWith(".csv") || rawTarget.endsWith(".tsv")) {
+      return <IconFileTypeXls size={18} stroke={1.8} className="tabler-result-icon tabler-icon--xls" />;
+    }
+    if (rawTarget.endsWith(".ppt") || rawTarget.endsWith(".pptx")) {
+      return <IconFileTypePpt size={18} stroke={1.8} className="tabler-result-icon tabler-icon--ppt" />;
+    }
+    if (
+      rawTarget.endsWith(".txt") ||
+      rawTarget.endsWith(".md") ||
+      rawTarget.endsWith(".markdown") ||
+      rawTarget.endsWith(".json") ||
+      rawTarget.endsWith(".py") ||
+      rawTarget.endsWith(".ts") ||
+      rawTarget.endsWith(".js") ||
+      rawTarget.endsWith(".rs") ||
+      rawTarget.endsWith(".log")
+    ) {
+      return <IconFileText size={18} stroke={1.8} className="tabler-result-icon tabler-icon--text" />;
+    }
+    return <IconFile size={18} stroke={1.8} className="tabler-result-icon" />;
+  }
+
+  // 3. Folders
+  if (type === "folder") {
+    return <IconFolder size={18} stroke={1.8} className="tabler-result-icon tabler-icon--folder" />;
+  }
+
+  // 4. System Settings
+  if (type === "settings") {
+    return <IconSettings size={18} stroke={1.8} className="tabler-result-icon tabler-icon--settings" />;
+  }
+
+  // 5. Actions / Commands
+  if (type === "action") {
+    return <IconBolt size={18} stroke={1.8} className="tabler-result-icon tabler-icon--action" />;
+  }
+
+  // 6. Workspaces
+  if (type === "workspace") {
+    return <IconLayoutDashboard size={18} stroke={1.8} className="tabler-result-icon tabler-icon--workspace" />;
+  }
+
+  // 7. Search History
+  if (type === "history") {
+    return <IconClock size={18} stroke={1.8} className="tabler-result-icon tabler-icon--history" />;
+  }
+
+  // 8. Bookmarks
+  if (type === "bookmark") {
+    return <IconBookmark size={18} stroke={1.8} className="tabler-result-icon tabler-icon--bookmark" />;
+  }
+
+  // 9. URLs / Domains / Web Search
+  if (type === "url" || ("domain" in item && Boolean(item.domain))) {
+    return <IconWorld size={18} stroke={1.8} className="tabler-result-icon tabler-icon--url" />;
+  }
+
+  // 10. AI Actions
+  if (type === "ai") {
+    return <IconSparkles size={18} stroke={1.8} className="tabler-result-icon tabler-icon--ai" />;
+  }
+
+  // Default fallback for search suggestions
+  return <IconSearch size={18} stroke={1.8} className="tabler-result-icon" />;
 }
 
 function renderHighlightedSuggestion(suggestion?: string, query?: string) {

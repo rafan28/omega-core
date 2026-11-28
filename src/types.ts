@@ -13,6 +13,7 @@ export interface SearchItem {
   uwp?: boolean;
   action?: string;
   file_name?: string;
+  icon?: string;
 }
 
 export interface WebSuggestion {
@@ -28,6 +29,7 @@ export interface WebSuggestion {
   command?: string;
   target?: string;
   id?: string;
+  icon?: string;
 }
 
 export interface PlanStep {

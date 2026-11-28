@@ -98,6 +98,7 @@ export async function fetchSuggestions(q: string, limit = 6, signal?: AbortSigna
         command: item.command,
         target: item.target,
         id: item.id,
+        icon: item.icon,
       };
     });
   } catch {

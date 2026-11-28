@@ -108,6 +108,15 @@ class SearchService:
         import shutil
         code_path = shutil.which("code") or os.path.expandvars(
             r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe")
+        if code_path and code_path.lower().endswith((".cmd", ".bat")):
+            cand = os.path.normpath(os.path.join(os.path.dirname(code_path), "..", "Code.exe"))
+            if os.path.exists(cand):
+                code_path = cand
+            else:
+                local_code = os.path.expandvars(r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe")
+                if os.path.exists(local_code):
+                    code_path = local_code
+
         wt_path = shutil.which("wt") or shutil.which("wt.exe") or os.path.expandvars(
             r"%LOCALAPPDATA%\Microsoft\WindowsApps\wt.exe")
         ps_path = shutil.which("powershell") or os.path.expandvars(
@@ -120,27 +129,36 @@ class SearchService:
         def _e(p):
             return p if p and os.path.exists(p) else ""
 
+        from omega.computer.icons import get_icon_data_url
+
         self.built_in_apps = [
             {"id": "app_vscode", "title": "Visual Studio Code", "type": "app",
              "sub": "Application", "path": _e(code_path), "command": "code",
+             "icon": get_icon_data_url(_e(code_path)) or "",
              "keywords": ["vscode", "vs code", "vsc", "code", "editor", "ide"]},
             {"id": "app_wt", "title": "Windows Terminal", "type": "app",
              "sub": "Application", "path": _e(wt_path), "command": "wt.exe",
+             "icon": get_icon_data_url(_e(wt_path)) or "",
              "keywords": ["terminal", "wt", "console", "cmd", "shell"]},
             {"id": "app_ps", "title": "Windows PowerShell", "type": "app",
              "sub": "Application", "path": _e(ps_path), "command": "powershell.exe",
+             "icon": get_icon_data_url(_e(ps_path)) or "",
              "keywords": ["powershell", "ps", "pwsh", "shell"]},
             {"id": "app_explorer", "title": "File Explorer", "type": "app",
              "sub": "Application", "path": _e(exp_path), "command": "explorer.exe",
+             "icon": get_icon_data_url(_e(exp_path)) or "",
              "keywords": ["explorer", "files", "folder"]},
             {"id": "app_notepad", "title": "Notepad", "type": "app",
              "sub": "Application", "path": _e(np_path), "command": "notepad.exe",
+             "icon": get_icon_data_url(_e(np_path)) or "",
              "keywords": ["notepad", "notes", "text", "editor"]},
             {"id": "app_taskmgr", "title": "Task Manager", "type": "app",
              "sub": "Application", "path": _e(tm_path), "command": "taskmgr.exe",
+             "icon": get_icon_data_url(_e(tm_path)) or "",
              "keywords": ["task manager", "taskmgr", "processes", "cpu"]},
             {"id": "app_calc", "title": "Calculator", "type": "app",
              "sub": "Application", "path": _e(calc_path), "command": "calc.exe",
+             "icon": get_icon_data_url(_e(calc_path)) or "",
              "keywords": ["calculator", "calc", "math"]},
         ]
 
@@ -281,12 +299,15 @@ class SearchService:
                     info = _resolve_lnk(full)
                     target = (info or {}).get("target", "")
 
+                    from omega.computer.icons import get_icon_data_url
+                    icon_data = get_icon_data_url(full) or (get_icon_data_url(target) if target else "") or ""
+
                     keywords = [tl, title.replace(" ", "")] + tl.split()
                     apps[title] = {
                         "id": f"app_{tl.replace(' ', '_')}",
                         "title": title, "type": "app", "sub": "Application",
                         "path": full, "target": target,
-                        "icon": (info or {}).get("icon", ""),
+                        "icon": icon_data,
                         "command": full,
                         "keywords": keywords,
                     }
@@ -322,6 +343,7 @@ class SearchService:
             entries = json.loads(out.stdout) if out.stdout else []
             if isinstance(entries, dict):
                 entries = [entries]
+            from omega.computer.icons import get_icon_data_url
             self.uwp_apps = [
                 {
                     "id": f"uwp_{e.get('AppID', '')[:24]}",
@@ -329,6 +351,7 @@ class SearchService:
                     "type": "app", "sub": "App",
                     "path": "", "command": f"explorer.exe shell:appsFolder\\{e.get('AppID', '')}",
                     "target": f"shell:appsFolder\\{e.get('AppID', '')}",
+                    "icon": get_icon_data_url(f"shell:appsFolder\\{e.get('AppID', '')}") or "",
                     "keywords": [e.get("Name", "").lower()],
                     "uwp": True,
                 }
@@ -812,9 +835,15 @@ class SearchService:
         # Deduplicate results by ID
         seen = set()
         results = []
+        from omega.computer.icons import get_icon_data_url
         for _, item in scored:
             if item["id"] not in seen:
                 seen.add(item["id"])
+                # Ensure app items have real icon data URL populated
+                if item.get("type") == "app" and not item.get("icon"):
+                    p = item.get("path") or item.get("target") or item.get("command")
+                    if p:
+                        item["icon"] = get_icon_data_url(p) or ""
                 results.append(item)
             if len(results) >= limit:
                 break
