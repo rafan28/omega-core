@@ -34,7 +34,7 @@ export default function App() {
   const [query, setQuery] = useState("");
   const [aiInitialQuery, setAiInitialQuery] = useState("");
   const [activeFileContext, setActiveFileContext] = useState<ActiveFileContext | null>(null);
-  const [initialAction, setInitialAction] = useState<"summarize" | "explain" | null>(null);
+  const [initialAction, setInitialAction] = useState<"analyze" | "summarize" | "explain" | null>(null);
   const [backendUp, setBackendUp] = useState(true);
   const [isLaunchingWeb, setIsLaunchingWeb] = useState(false);
   const [isListening, setIsListening] = useState(false);
@@ -57,12 +57,16 @@ export default function App() {
     view: WorkspaceSubView;
     name?: string;
   } | null>(null);
+  const workspaceViewConfigRef = useRef(workspaceViewConfig);
+  workspaceViewConfigRef.current = workspaceViewConfig;
   const [selectedIndex, setSelectedIndex] = useState<number>(-1);
   const [inlineSuffix, setInlineSuffix] = useState<string>("");
   const [isFetchingSuggestions, setIsFetchingSuggestions] = useState<boolean>(false);
   const [isDropdownDismissed, setIsDropdownDismissed] = useState<boolean>(false);
 
   const inputRef = useRef<HTMLInputElement>(null);
+  const shellRef = useRef<HTMLDivElement>(null);
+  const lastOverlayHeightRef = useRef<number>(124);
   const abortControllerRef = useRef<AbortController | null>(null);
   const lastSpaceTimeRef = useRef<number>(0);
 
@@ -99,6 +103,11 @@ export default function App() {
         if (cfg) setHotkeyConfig(cfg);
       } catch { /* dev in browser */ }
 
+      try {
+        const backendErr = await invoke<string | null>("get_backend_status");
+        if (backendErr) showToast(backendErr, 7000);
+      } catch { /* dev in browser */ }
+
       const urlKey = params.get("key");
       if (urlKey) setApiKey(urlKey);
 
@@ -114,6 +123,7 @@ export default function App() {
         unlisten = await listen<string>("mode-changed", (event) => {
           const m = event.payload;
           if (m === "launcher") {
+            lastOverlayHeightRef.current = 124;
             setMode("launcher");
             setQuery("");
             userTypedWebQueryRef.current = "";
@@ -122,8 +132,11 @@ export default function App() {
             setInlineSuffix("");
             setSelectedIndex(-1);
             setIsDropdownDismissed(false);
+            workspaceViewConfigRef.current = null;
+            setWorkspaceViewConfig(null);
             setTimeout(() => inputRef.current?.focus(), 10);
           } else if (m === "web") {
+            lastOverlayHeightRef.current = 124;
             setMode("web");
             setQuery("");
             userTypedWebQueryRef.current = "";
@@ -132,6 +145,8 @@ export default function App() {
             setInlineSuffix("");
             setSelectedIndex(-1);
             setIsDropdownDismissed(false);
+            workspaceViewConfigRef.current = null;
+            setWorkspaceViewConfig(null);
             setTimeout(() => inputRef.current?.focus(), 10);
           } else if (m === "ai") {
             setMode("ai");
@@ -141,8 +156,11 @@ export default function App() {
             setInlineSuffix("");
             setSelectedIndex(-1);
             setIsDropdownDismissed(false);
+            workspaceViewConfigRef.current = null;
+            setWorkspaceViewConfig(null);
             setTimeout(() => inputRef.current?.focus(), 10);
           } else if (m === "hidden") {
+            lastOverlayHeightRef.current = 124;
             setQuery("");
             setMode("launcher");
             setWebSuggestions([]);
@@ -151,6 +169,8 @@ export default function App() {
             setSelectedIndex(-1);
             setIsLaunchingWeb(false);
             setIsDropdownDismissed(false);
+            workspaceViewConfigRef.current = null;
+            setWorkspaceViewConfig(null);
             clearTimeout(webDebounceRef.current);
           }
         });
@@ -191,6 +211,10 @@ export default function App() {
 
   const hide = useCallback(() => {
     stopVoiceInput();
+    if (workspaceViewConfigRef.current) {
+      workspaceViewConfigRef.current = null;
+      setWorkspaceViewConfig(null);
+    }
     try {
       invoke("hide_overlay");
     } catch {
@@ -204,7 +228,8 @@ export default function App() {
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        if (workspaceViewConfig?.isOpen) {
+        if (workspaceViewConfigRef.current?.isOpen) {
+          workspaceViewConfigRef.current = null;
           setWorkspaceViewConfig(null);
           return;
         }
@@ -220,7 +245,7 @@ export default function App() {
       window.removeEventListener("keydown", handleGlobalKeyDown, true);
       window.removeEventListener("focus", handleWindowFocus);
     };
-  }, [hide, workspaceViewConfig]);
+  }, [hide]);
 
   const switchToMode = useCallback((newMode: InteractionMode) => {
     stopVoiceInput();
@@ -265,6 +290,11 @@ export default function App() {
     console.log(`[OMEGA SEARCH] onQueryChange fired: "${text}" | current mode: ${mode}`);
     setQuery(text);
     setIsDropdownDismissed(false);
+
+    if (workspaceViewConfigRef.current) {
+      workspaceViewConfigRef.current = null;
+      setWorkspaceViewConfig(null);
+    }
 
     if (mode === "ai") {
       return;
@@ -443,8 +473,8 @@ export default function App() {
 
     stopVoiceInput();
     if (item.type === "ai") {
-      const action = item.action as "summarize" | "explain" | undefined;
-      if (action === "summarize" || action === "explain") {
+      const action = item.action as "analyze" | "summarize" | "explain" | undefined;
+      if (action === "analyze" || action === "summarize" || action === "explain") {
         if (item.path) {
           setActiveFileContext({
             path: item.path,
@@ -545,7 +575,7 @@ export default function App() {
     }
   }, [showToast, hide, stopVoiceInput, switchToMode, query]);
 
-  const startFileAnalysis = useCallback((item: SearchItem, action: "summarize" | "explain") => {
+  const startFileAnalysis = useCallback((item: SearchItem, action: "analyze" | "summarize" | "explain" = "analyze") => {
     const filePath = item.path || item.target || "";
     const fileName = item.title || (filePath ? filePath.split(/[/\\]/).pop() || "Document" : "Document");
     setActiveFileContext({
@@ -633,39 +663,15 @@ export default function App() {
       lowerClean.match(/^save(?:\s+current)?\s+(?:workspace|state)(?:\s+as)?\s+(\w[\w\s-]*)$/i);
     if (saveMatch) {
       const wsName = (saveMatch[1] || `workspace_${new Date().toISOString().slice(0, 10)}`).trim();
-      hide();
-      try {
-        const res = await launchItem({
-          id: `ws_cmd_save_${wsName}`,
-          title: `Save Workspace: ${wsName}`,
-          type: "workspace",
-          command: `__save_workspace__:${wsName}`,
-          target: wsName,
-          sub: "Workspace Command",
-        });
-        showToast(res.message || `Workspace '${wsName}' saved successfully`);
-      } catch (e) {
-        showToast(e instanceof Error ? e.message : "Failed to save workspace");
-      }
+      setWorkspaceViewConfig({ isOpen: true, view: "preview", name: wsName });
+      setIsDropdownDismissed(false);
       return;
     }
 
     const listMatch = lowerClean.match(/^(?:show|list|get)?\s*(?:all\s+|my\s+)?workspaces$/i) || lowerClean === "workspaces";
     if (listMatch) {
-      hide();
-      try {
-        const res = await launchItem({
-          id: "ws_cmd_list",
-          title: "List Workspaces",
-          type: "workspace",
-          command: "__list_workspaces__",
-          target: "all",
-          sub: "Workspace Command",
-        });
-        showToast(res.message || "Workspaces listed");
-      } catch (e) {
-        showToast(e instanceof Error ? e.message : "Failed to list workspaces");
-      }
+      setWorkspaceViewConfig({ isOpen: true, view: "list" });
+      setIsDropdownDismissed(false);
       return;
     }
 
@@ -674,20 +680,8 @@ export default function App() {
     if (restoreMatch) {
       const wsName = restoreMatch[1].trim();
       if (wsName && wsName !== "workspace" && wsName !== "desktop" && wsName !== "all") {
-        hide();
-        try {
-          const res = await launchItem({
-            id: `ws_cmd_restore_${wsName}`,
-            title: `Restore Workspace: ${wsName}`,
-            type: "workspace",
-            command: `__restore__:${wsName}`,
-            target: wsName,
-            sub: "Workspace Command",
-          });
-          showToast(res.message || `Workspace '${wsName}' restored`);
-        } catch (e) {
-          showToast(e instanceof Error ? e.message : "Failed to restore workspace");
-        }
+        setWorkspaceViewConfig({ isOpen: true, view: "progress", name: wsName });
+        setIsDropdownDismissed(false);
         return;
       }
     }
@@ -851,35 +845,61 @@ export default function App() {
         !isDropdownDismissed &&
         (mode === "web" ? webSuggestions.length > 0 : launcherResults.length > 0)));
 
-  // Dynamically update Tauri window height as content expands or collapses
+  // Dynamically update Tauri window height to fit ONLY visible content + shadow margin
+  const syncOverlayHeight = (target: number) => {
+    const clamped = Math.max(124, Math.min(680, Math.ceil(target)));
+    if (Math.abs(clamped - lastOverlayHeightRef.current) < 4) return;
+    lastOverlayHeightRef.current = clamped;
+    invoke("set_overlay_height", { height: clamped }).catch(() => { });
+  };
+
   useEffect(() => {
     if (mode === "ai") {
-      invoke("set_overlay_height", { height: 560 }).catch(() => { });
+      syncOverlayHeight(600);
       return;
     }
 
-    if (workspaceViewConfig?.isOpen) {
-      invoke("set_overlay_height", { height: 520 }).catch(() => { });
+    if (!hasExpandedContent && !workspaceViewConfig?.isOpen) {
+      syncOverlayHeight(124);
       return;
     }
 
-    if (!hasExpandedContent) {
-      invoke("set_overlay_height", { height: 88 }).catch(() => { });
-      return;
-    }
-
-    // Measure actual rendered DOM height
-    const timer = setTimeout(() => {
-      const shellEl = document.querySelector(".omega-shell") as HTMLElement | null;
+    // Measure actual visible DOM height after layout settles
+    const raf = requestAnimationFrame(() => {
+      const shellEl = shellRef.current;
       if (shellEl) {
-        const measured = Math.ceil(shellEl.getBoundingClientRect().height);
-        const target = Math.max(88, Math.min(640, measured + 8));
-        invoke("set_overlay_height", { height: target }).catch(() => { });
+        syncOverlayHeight(shellEl.offsetHeight + 44);
+      } else {
+        syncOverlayHeight(560);
       }
-    }, 16);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [mode, hasExpandedContent, workspaceViewConfig?.isOpen]);
 
-    return () => clearTimeout(timer);
-  }, [mode, hasExpandedContent, workspaceViewConfig?.isOpen, launcherResults.length, webSuggestions.length]);
+  // Smoothly track dropdown height changes (e.g. narrowing results 8 -> 2 -> 0) without keystroke stutter
+  useEffect(() => {
+    const el = shellRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let timer: number | undefined;
+    const ro = new ResizeObserver(() => {
+      if (mode === "ai") return;
+      if (!hasExpandedContent && !workspaceViewConfig?.isOpen) {
+        syncOverlayHeight(124);
+        return;
+      }
+      clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        if (shellRef.current) {
+          syncOverlayHeight(shellRef.current.offsetHeight + 44);
+        }
+      }, 45);
+    });
+    ro.observe(el);
+    return () => {
+      clearTimeout(timer);
+      ro.disconnect();
+    };
+  }, [mode, hasExpandedContent, workspaceViewConfig?.isOpen]);
 
   console.log(`[OMEGA SEARCH] render -> mode: ${mode} | query: "${query}" | isAi: ${isAi} | isDropdownDismissed: ${isDropdownDismissed} | webCount: ${webSuggestions.length} | launcherCount: ${launcherResults.length} | hasExpandedContent: ${hasExpandedContent}`);
 
@@ -918,6 +938,7 @@ export default function App() {
         </div>
       ) : (
         <div
+          ref={shellRef}
           className="omega-shell"
           onClick={(e) => e.stopPropagation()}
         >
@@ -961,6 +982,8 @@ export default function App() {
                     setLauncherResults([]);
                     setInlineSuffix("");
                     setIsDropdownDismissed(false);
+                    workspaceViewConfigRef.current = null;
+                    setWorkspaceViewConfig(null);
                     inputRef.current?.focus();
                   }}
                   title="Clear query (Esc)"
@@ -1006,7 +1029,7 @@ export default function App() {
           {/* ─── DROPDOWN PANEL FOR SUGGESTIONS / RESULTS (Expands Downwards) ─── */}
           {hasExpandedContent && (
             <div
-              className="omega-dropdown-panel"
+              className={`omega-dropdown-panel ${workspaceViewConfig?.isOpen ? "omega-dropdown-panel--workspace" : ""}`}
               onMouseDown={(e) => e.preventDefault()}
             >
               {workspaceViewConfig?.isOpen ? (
@@ -1102,18 +1125,10 @@ export default function App() {
                                 <button
                                   type="button"
                                   className="result-action-chip"
-                                  title={`Summarize ${item.title} with local AI`}
-                                  onClick={() => startFileAnalysis(item, "summarize")}
+                                  title={`Analyze ${item.title} with local AI`}
+                                  onClick={() => startFileAnalysis(item, "analyze")}
                                 >
-                                  ✦ Summarize
-                                </button>
-                                <button
-                                  type="button"
-                                  className="result-action-chip"
-                                  title={`Explain ${item.title} with local AI`}
-                                  onClick={() => startFileAnalysis(item, "explain")}
-                                >
-                                  ✦ Explain
+                                  Analyze
                                 </button>
                               </div>
                             )}
@@ -1135,7 +1150,7 @@ export default function App() {
                                     });
                                   }}
                                 >
-                                  ▶ Restore
+                                  Restore
                                 </button>
                                 <button
                                   type="button"
@@ -1145,7 +1160,7 @@ export default function App() {
                                     setWorkspaceViewConfig({ isOpen: true, view: "list" });
                                   }}
                                 >
-                                  ⚙ Manage
+                                  Manage
                                 </button>
                               </div>
                             )}
@@ -1170,17 +1185,28 @@ export default function App() {
                     )}
                   </div>
 
-                  {/* ─── FOOTER ─── */}
+                  {/* ─── FOOTER (Keyboard hints bar) ─── */}
                   <div className="footer">
-                    <span>
-                      <span className={`dot ${backendUp ? "dot--ok" : "dot--down"}`} />
-                      {backendUp ? (mode === "web" ? "Google Search" : "Omega local") : "backend offline"}
-                    </span>
-                    <span className="spacer" />
-                    <span><span className="kbd">↑↓</span>navigate</span>
-                    {mode === "web" && inlineSuffix && <span><span className="kbd">Tab</span>autocomplete</span>}
-                    <span><span className="kbd">↵</span>{mode === "web" ? "open / search" : "open"}</span>
-                    <span><span className="kbd">Esc</span>close</span>
+                    <div className="footer-hints">
+                      <span className="footer-hint">
+                        <kbd className="kbd">↑↓</kbd>
+                        <span className="footer-hint-text">navigate</span>
+                      </span>
+                      {mode === "web" && inlineSuffix && (
+                        <span className="footer-hint">
+                          <kbd className="kbd">Tab</kbd>
+                          <span className="footer-hint-text">autocomplete</span>
+                        </span>
+                      )}
+                      <span className="footer-hint">
+                        <kbd className="kbd">↵</kbd>
+                        <span className="footer-hint-text">{mode === "web" ? "open / search" : "open"}</span>
+                      </span>
+                      <span className="footer-hint">
+                        <kbd className="kbd">Esc</kbd>
+                        <span className="footer-hint-text">close</span>
+                      </span>
+                    </div>
                   </div>
                 </>
               )}

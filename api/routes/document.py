@@ -27,7 +27,7 @@ router = APIRouter()
 
 class DocumentStreamRequest(BaseModel):
     path: str = Field(min_length=1, description="Absolute path to the local document")
-    action: str = Field(default="summarize", description="Action: 'summarize', 'explain', or 'ask'")
+    action: str = Field(default="analyze", description="Action: 'analyze', 'summarize', 'explain', or 'ask'")
     query: str = Field(default="", description="Follow-up question or custom prompt")
     history: Optional[List[Dict[str, str]]] = Field(default=None, description="Prior conversational turns")
     model: Optional[str] = Field(default=None, description="Ollama model override")

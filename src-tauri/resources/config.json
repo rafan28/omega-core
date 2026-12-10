@@ -1,0 +1,34 @@
+{
+    "model": "llama3.2",
+    "llm_timeout_seconds": 10,
+    "system_prompt": "You are Jarvis, a local AI assistant running on the user's Windows machine. You help them manage their work, remember what they were doing, and automate tasks. Be concise and direct. No fluff.",
+    "max_context_tokens": 2048,
+    "tracker_poll_interval": 30,
+    "embed_sync_interval_minutes": 15,
+    "summary_hour": 23,
+    "summary_minute": 30,
+    "max_recent_activity": 20,
+    "search_top_k": 5,
+    "api_key": "jarvis-dev-key-change-in-production",
+    "requests_per_minute": 60,
+    "memory_retention_days": 30,
+    "auto_cleanup": true,
+    "hotkey": "Ctrl+Space",
+    "hotkey_fallback": "Ctrl+Alt+Space",
+    "hotkey_web": "Ctrl+Shift+Space",
+    "hotkey_web_fallback": "Ctrl+Shift+Alt+Space",
+    "double_press_ms": 300,
+    "productivity_modes": {
+        "study": {
+            "workspace": "study",
+            "default_apps": ["Notepad", "Chrome"],
+            "focus_session_minutes": 25,
+            "restore_snapshot": true
+        },
+        "gaming": {
+            "workspace": "gaming",
+            "default_apps": ["Steam", "Discord"],
+            "restore_snapshot": true
+        }
+    }
+}

@@ -1,5 +1,12 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import {
+  IconFileText,
+  IconX,
+  IconArrowUp,
+  IconCopy,
+  IconPlus,
+} from "@tabler/icons-react";
+import {
   streamChat,
   planAction,
   executeAction,
@@ -8,6 +15,8 @@ import {
   pickNativeFile,
   fetchRecentDocuments,
   search,
+  fetchOllamaStatus,
+  type OllamaStatus,
 } from "../api";
 import type { Plan, PlanOutcome, ActiveFileContext, SearchItem } from "../types";
 import { HandoffBeam } from "./handoff-beam";
@@ -17,7 +26,7 @@ export interface MorphOrbProps {
   onSwitchToLauncher: () => void;
   initialQuery?: string;
   initialFile?: ActiveFileContext | null;
-  initialAction?: "summarize" | "explain" | null;
+  initialAction?: "analyze" | "summarize" | "explain" | null;
   onSelectFile?: (file: ActiveFileContext) => void;
   onClearFile?: () => void;
   backendUp: boolean;
@@ -43,11 +52,10 @@ const AI_SUGGESTIONS = [
 ];
 
 const DOCUMENT_FOLLOWUP_CHIPS = [
-  "Make this shorter",
-  "Provide a more detailed breakdown",
-  "Explain technical terminology",
+  "Make this simpler",
+  "Explain in more detail",
+  "Give practical examples",
   "What are the main conclusions?",
-  "Give practical real-world examples",
 ];
 
 export function MorphOrb({
@@ -70,10 +78,11 @@ export function MorphOrb({
   const [isStreaming, setIsStreaming] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [ollamaStatus, setOllamaStatus] = useState<OllamaStatus | null>(null);
 
   // Active document context
   const [activeFile, setActiveFile] = useState<ActiveFileContext | null>(initialFile);
-  const [currentAction, setCurrentAction] = useState<"summarize" | "explain">(initialAction || "summarize");
+  const [currentAction, setCurrentAction] = useState<"analyze" | "summarize" | "explain">(initialAction || "analyze");
   const [conversationHistory, setConversationHistory] = useState<Array<{ role: string; content: string }>>([]);
 
   // File Picker modal / state
@@ -168,7 +177,7 @@ export function MorphOrb({
   // Document analysis execution
   const runDocumentAnalysis = useCallback(async (
     targetFile: ActiveFileContext,
-    action: "summarize" | "explain",
+    action: "analyze" | "summarize" | "explain" = "analyze",
     query: string = ""
   ) => {
     if (isExecutingRef.current) return;
@@ -176,8 +185,7 @@ export function MorphOrb({
 
     setActiveFile(targetFile);
     setCurrentAction(action);
-    const displayAction = action === "summarize" ? "Summarizing" : "Explaining";
-    const titleText = query ? `${query}` : `${displayAction} ${targetFile.name}`;
+    const titleText = query ? `${query}` : `Analysis of ${targetFile.name}`;
     setActiveQuery(titleText);
     setErrorMsg(null);
     setAnswerText("");
@@ -198,7 +206,7 @@ export function MorphOrb({
       setIsStreaming(true);
       const fullRes = await streamDocumentAnalysis(
         targetFile.path,
-        action === "summarize" ? (query ? "ask" : "summarize") : (query ? "ask" : "explain"),
+        query ? "ask" : action,
         query,
         (stage, label) => {
           setProgressLabel(label);
@@ -216,7 +224,7 @@ export function MorphOrb({
       // Record in conversation history for multi-turn Q&A
       setConversationHistory((prev) => [
         ...prev,
-        { role: "user", content: query || (action === "summarize" ? "Summarize this file" : "Explain this file") },
+        { role: "user", content: query || "Analyze this file" },
         { role: "assistant", content: finalOutput },
       ]);
 
@@ -242,29 +250,28 @@ export function MorphOrb({
     const q = (queryToRun ?? inputVal).trim();
     if (!q || isExecutingRef.current) return;
 
-    // Check if query is asking to summarize or explain without an active file
+    // Check if query is asking to analyze without an active file
     const lowerQ = q.toLowerCase();
-    const isDocCommand = lowerQ.includes("summarize this file") ||
+    const isDocCommand = lowerQ.includes("analyze this file") ||
+      lowerQ.includes("analyze this doc") ||
+      lowerQ.includes("summarize this file") ||
       lowerQ.includes("explain this file") ||
-      lowerQ.includes("summarize this doc") ||
-      lowerQ.includes("explain this doc") ||
+      lowerQ === "analyze" ||
       lowerQ === "summarize" ||
       lowerQ === "explain";
 
     if (!activeFile && isDocCommand) {
-      setCurrentAction(lowerQ.includes("explain") ? "explain" : "summarize");
+      setCurrentAction("analyze");
       setState("file-picker");
       return;
     }
 
     // If an active file is selected, route prompt to document Q&A
     if (activeFile) {
-      if (lowerQ === "summarize" || lowerQ === "summarize this file" || lowerQ === "summarize this") {
-        await runDocumentAnalysis(activeFile, "summarize", "");
-        return;
-      }
-      if (lowerQ === "explain" || lowerQ === "explain this file" || lowerQ === "explain this") {
-        await runDocumentAnalysis(activeFile, "explain", "");
+      if (lowerQ === "analyze" || lowerQ === "analyze this file" || lowerQ === "analyze this" ||
+          lowerQ === "summarize" || lowerQ === "summarize this file" ||
+          lowerQ === "explain" || lowerQ === "explain this file") {
+        await runDocumentAnalysis(activeFile, "analyze", "");
         return;
       }
       await runDocumentAnalysis(activeFile, currentAction, q);
@@ -352,6 +359,9 @@ export function MorphOrb({
 
   // Trigger analysis automatically on mount if file and action were provided
   useEffect(() => {
+    fetchOllamaStatus().then((st) => {
+      if (st) setOllamaStatus(st);
+    });
     if (initialFile && initialAction && state === "idle") {
       runDocumentAnalysis(initialFile, initialAction, "");
     } else if (initialQuery && initialQuery.trim() && state === "idle") {
@@ -467,58 +477,30 @@ export function MorphOrb({
 
   return (
     <div className={`mo-wrapper ${state !== "idle" ? "mo-wrapper--active" : ""}`}>
-      {/* ── Mode Switcher & Active Document Badge at Top ── */}
+      {/* ── Simplified Clean Top Header ── */}
       <div className="mo-top-bar">
-        <button
-          className="mo-back-btn"
-          onClick={onSwitchToLauncher}
-          title="Return to Quick Launcher"
-        >
-          <span className="mo-back-icon">←</span>
-          <span className="mo-back-label">Quick Launcher</span>
-        </button>
-
-        {/* Active File Context Pill in Top Bar */}
         {activeFile ? (
-          <div className="mo-file-badge" title={activeFile.path}>
-            <span className="mo-file-icon">📄</span>
-            <span className="mo-file-name">{activeFile.name}</span>
-            <button
-              type="button"
-              className="mo-file-action-toggle"
-              title={`Switch to ${currentAction === "summarize" ? "Explain" : "Summarize"}`}
-              onClick={() => {
-                const nextAction = currentAction === "summarize" ? "explain" : "summarize";
-                runDocumentAnalysis(activeFile, nextAction, "");
-              }}
-            >
-              {currentAction === "summarize" ? "Switch to Explain" : "Switch to Summarize"}
-            </button>
-            <button
-              type="button"
-              className="mo-file-clear-btn"
-              onClick={handleClearActiveFile}
-              title="Clear or change selected file"
-            >
-              ✕
-            </button>
+          <div className="mo-header-doc" title={activeFile.path}>
+            <IconFileText size={15} stroke={1.8} className="mo-header-doc-icon" />
+            <span className="mo-header-doc-name">{activeFile.name}</span>
           </div>
         ) : (
-          <button
-            type="button"
-            className="mo-select-file-btn"
-            onClick={() => setState("file-picker")}
-            title="Choose a file to analyze with local AI"
-          >
-            <span className="mo-select-file-icon">📎</span>
-            <span>Select document to analyze</span>
-          </button>
+          <div className="mo-header-doc">
+            <IconFileText size={15} stroke={1.8} className="mo-header-doc-icon" />
+            <span className="mo-header-doc-name">Document Analysis</span>
+          </div>
         )}
 
-        <div className="mo-brand-chip">
-          <span className="mo-sparkle-glyph">✦</span>
-          <span>OMEGA AI</span>
-        </div>
+        <div className="mo-header-spacer" />
+
+        <button
+          type="button"
+          className="mo-header-close-btn"
+          onClick={onClose}
+          title="Close (Esc)"
+        >
+          <IconX size={15} stroke={2} />
+        </button>
       </div>
 
       {/* ── 0. FILE PICKER VIEW: When user triggers analyze without file ── */}
@@ -527,10 +509,17 @@ export function MorphOrb({
           <div className="mo-picker-card">
             <div className="mo-picker-header">
               <div className="mo-picker-title">
-                <span>✦</span>
-                <span>Select a Document to {currentAction === "summarize" ? "Summarize" : "Explain"}</span>
+                <IconFileText size={16} stroke={1.8} className="mo-picker-title-icon" />
+                <span>Select a Document to Analyze</span>
               </div>
-              <button className="mo-picker-close-btn" onClick={() => setState("idle")}>✕</button>
+              <button
+                type="button"
+                className="mo-picker-close-btn"
+                onClick={() => setState("idle")}
+                title="Close"
+              >
+                <IconX size={15} stroke={2} />
+              </button>
             </div>
 
             {/* Native Browse Action */}
@@ -667,6 +656,29 @@ export function MorphOrb({
             </div>
           </HandoffBeam>
 
+          {ollamaStatus && ollamaStatus.status !== "ready" && (
+            <div
+              style={{
+                marginTop: 4,
+                padding: "10px 14px",
+                borderRadius: 12,
+                background: "rgba(236, 92, 19, 0.1)",
+                border: "1px solid rgba(236, 92, 19, 0.35)",
+                color: "#f5f6f8",
+                fontSize: 12,
+                lineHeight: 1.45,
+                whiteSpace: "pre-line",
+              }}
+            >
+              <strong style={{ color: "#ff9d5c", display: "block", marginBottom: 4 }}>
+                {ollamaStatus.message}
+              </strong>
+              <span style={{ color: "rgba(245, 246, 248, 0.8)" }}>
+                {ollamaStatus.instructions}
+              </span>
+            </div>
+          )}
+
           {/* Quick operations prompt pills */}
           <div className="mo-suggestions-wrap">
             <div className="mo-suggestions-label">
@@ -677,24 +689,17 @@ export function MorphOrb({
                 <>
                   <button
                     className="mo-sug-pill"
-                    onClick={() => runDocumentAnalysis(activeFile, "summarize", "")}
+                    onClick={() => runDocumentAnalysis(activeFile, "analyze", "")}
                   >
-                    <span className="mo-sug-icon">📄</span>
-                    Summarize {activeFile.name}
+                    <IconFileText size={13} stroke={1.8} />
+                    <span>Analyze {activeFile.name}</span>
                   </button>
                   <button
                     className="mo-sug-pill"
-                    onClick={() => runDocumentAnalysis(activeFile, "explain", "")}
+                    onClick={() => runDocumentAnalysis(activeFile, "analyze", "Explain technical terminology")}
                   >
-                    <span className="mo-sug-icon">💡</span>
-                    Explain {activeFile.name}
-                  </button>
-                  <button
-                    className="mo-sug-pill"
-                    onClick={() => runDocumentAnalysis(activeFile, currentAction, "Explain technical terminology")}
-                  >
-                    <span className="mo-sug-icon">⚡</span>
-                    Technical Terms
+                    <IconFileText size={13} stroke={1.8} />
+                    <span>Explain Technical Terms</span>
                   </button>
                 </>
               ) : (
@@ -702,22 +707,12 @@ export function MorphOrb({
                   <button
                     className="mo-sug-pill"
                     onClick={() => {
-                      setCurrentAction("summarize");
+                      setCurrentAction("analyze");
                       setState("file-picker");
                     }}
                   >
-                    <span className="mo-sug-icon">📄</span>
-                    Summarize a file...
-                  </button>
-                  <button
-                    className="mo-sug-pill"
-                    onClick={() => {
-                      setCurrentAction("explain");
-                      setState("file-picker");
-                    }}
-                  >
-                    <span className="mo-sug-icon">💡</span>
-                    Explain a file...
+                    <IconFileText size={13} stroke={1.8} />
+                    <span>Analyze a document...</span>
                   </button>
                   {AI_SUGGESTIONS.slice(0, 4).map((sug) => (
                     <button
@@ -728,8 +723,7 @@ export function MorphOrb({
                         handleSubmit(sug);
                       }}
                     >
-                      <span className="mo-sug-icon">⚡</span>
-                      {sug}
+                      <span>{sug}</span>
                     </button>
                   ))}
                 </>
@@ -743,7 +737,7 @@ export function MorphOrb({
       {(state === "morphing-to-orb" || state === "thinking") && (
         <div className="mo-thinking-stage">
           <div className="mo-query-banner">
-            <span className="mo-query-sparkle">✦</span>
+            <IconFileText size={15} stroke={1.8} className="mo-query-doc-icon" />
             <span className="mo-query-text">{activeQuery}</span>
           </div>
 
@@ -761,27 +755,24 @@ export function MorphOrb({
         </div>
       )}
 
-      {/* ── 3. ANSWER CARD STATE: Liquid Glass Response Card ── */}
+      {/* ── 3. ANSWER CARD STATE: Clean Desktop Analysis Card ── */}
       {(state === "morphing-to-card" || state === "card") && (
         <div className="mo-card-stage">
           <div className="mo-answer-card">
-            {/* Header: Query & Tags */}
+            {/* Header: Document Query & Title with Minimal Close */}
             <div className="mo-card-header">
               <div className="mo-card-query">
-                <span className="mo-card-query-icon">✦</span>
+                <IconFileText size={15} stroke={1.8} className="mo-card-doc-icon" />
                 <span className="mo-card-query-text">{activeQuery}</span>
               </div>
-              <div className="mo-card-tags">
-                {activeFile && (
-                  <span className="mo-file-tag" title={activeFile.path}>
-                    📄 {activeFile.name}
-                  </span>
-                )}
-                <span className="mo-model-tag">
-                  <span className={`mo-model-dot ${backendUp ? "mo-model-dot--ok" : "mo-model-dot--down"}`} />
-                  {backendUp ? "Ollama Local" : "Offline"}
-                </span>
-              </div>
+              <button
+                type="button"
+                className="mo-card-close-btn"
+                onClick={onClose}
+                title="Close analysis (Esc)"
+              >
+                <IconX size={14} stroke={2} />
+              </button>
             </div>
 
             {/* Body: Formatted Text or Plan Steps */}
@@ -856,6 +847,7 @@ export function MorphOrb({
                   {DOCUMENT_FOLLOWUP_CHIPS.map((chip) => (
                     <button
                       key={chip}
+                      type="button"
                       className="mo-followup-chip"
                       onClick={() => runDocumentAnalysis(activeFile, currentAction, chip)}
                     >
@@ -873,6 +865,7 @@ export function MorphOrb({
                     onKeyDown={handleFollowUpKeyDown}
                   />
                   <button
+                    type="button"
                     className="mo-followup-send"
                     onClick={() => {
                       if (followUpVal.trim()) {
@@ -882,23 +875,23 @@ export function MorphOrb({
                       }
                     }}
                     disabled={!followUpVal.trim()}
+                    title="Send follow-up (Enter)"
                   >
-                    ↵
+                    <IconArrowUp size={14} stroke={2.4} />
                   </button>
                 </div>
               </div>
             )}
 
-            {/* Footer Actions: New Question & Copy */}
+            {/* Footer Actions: New Question, Copy, and Esc */}
             <div className="mo-card-footer">
               <button
-                className="mo-footer-btn mo-footer-btn--new"
+                type="button"
+                className="mo-footer-btn"
                 onClick={handleNewQuestion}
-                title="Ask another question"
+                title="Start a new analysis"
               >
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M12 5v14M5 12h14" />
-                </svg>
+                <IconPlus size={13} stroke={2} />
                 <span>New Question</span>
               </button>
 
@@ -906,22 +899,21 @@ export function MorphOrb({
 
               {answerText && !plan && (
                 <button
+                  type="button"
                   className="mo-footer-btn"
                   onClick={handleCopy}
-                  title="Copy response to clipboard"
+                  title="Copy analysis to clipboard"
                 >
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                  </svg>
+                  <IconCopy size={13} stroke={1.8} />
                   <span>{copied ? "Copied!" : "Copy"}</span>
                 </button>
               )}
 
               <button
+                type="button"
                 className="mo-footer-btn mo-footer-btn--ghost"
-                onClick={onSwitchToLauncher}
-                title="Return to Quick Launcher"
+                onClick={onClose}
+                title="Close (Esc)"
               >
                 <span>Esc</span>
               </button>

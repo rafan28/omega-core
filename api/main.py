@@ -219,4 +219,11 @@ async def health():
         health_status["components"]["embedder"] = {"status": "error", "detail": str(e)}
         health_status["status"] = "degraded"
 
+    # Check local Ollama availability (fast non-blocking check)
+    try:
+        from omega.ai.ollama_status import check_ollama_status
+        health_status["components"]["ollama"] = check_ollama_status(timeout=0.4)
+    except Exception as e:
+        health_status["components"]["ollama"] = {"status": "error", "detail": str(e)}
+
     return health_status

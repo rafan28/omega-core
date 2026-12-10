@@ -50,6 +50,7 @@ class CachedDocument:
     def __init__(self, doc_data: Dict[str, Any], chunks: List[DocumentChunk]):
         self.doc_data = doc_data
         self.chunks = chunks
+        self.analysis: Optional[str] = None
         self.summary: Optional[str] = None
         self.explanation: Optional[str] = None
         self.faiss_index = None
@@ -241,7 +242,7 @@ class DocumentAnalyst:
     def stream_analysis(
         cls,
         file_path: str,
-        action: str = "summarize",
+        action: str = "analyze",
         query: str = "",
         history: Optional[List[Dict[str, str]]] = None,
         model: Optional[str] = None
@@ -298,10 +299,11 @@ class DocumentAnalyst:
 
         # Check for cached results if no custom query
         if not query:
-            if action == "summarize" and cached_doc.summary:
-                yield {"type": "status", "stage": "generating", "label": "Loading cached summary..."}
-                yield {"type": "token", "token": cached_doc.summary}
-                yield {"type": "done", "full_text": cached_doc.summary}
+            if action in ("analyze", "summarize") and (cached_doc.analysis or cached_doc.summary):
+                cached_text = cached_doc.analysis or cached_doc.summary
+                yield {"type": "status", "stage": "generating", "label": "Loading cached analysis..."}
+                yield {"type": "token", "token": cached_text}
+                yield {"type": "done", "full_text": cached_text}
                 return
             elif action == "explain" and cached_doc.explanation:
                 yield {"type": "status", "stage": "generating", "label": "Loading cached explanation..."}
@@ -318,8 +320,10 @@ class DocumentAnalyst:
         )
 
         # Stage 4: Generating
-        label = "Generating structured summary..." if action == "summarize" else (
-            "Composing educational explanation..." if action == "explain" else f"Answering question about {filename}..."
+        label = (
+            f"Analyzing '{filename}'..." if action in ("analyze", "summarize") else (
+                f"Explaining '{filename}'..." if action == "explain" else f"Answering question about {filename}..."
+            )
         )
         yield {
             "type": "status",
@@ -341,16 +345,20 @@ class DocumentAnalyst:
                     full_reply += token
                     yield {"type": "token", "token": token}
         except Exception as e:
+            from omega.ai.ollama_status import format_ollama_error
             logger.error(f"Ollama generation failure: {e}")
             yield {
                 "type": "error",
-                "error": f"Local AI model ({selected_model}) error: {str(e)}. Make sure Ollama is running."
+                "error": format_ollama_error(e, selected_model)
             }
             return
 
         # Cache completed result
         if not query:
-            if action == "summarize":
+            if action == "analyze":
+                cached_doc.analysis = full_reply
+                cached_doc.summary = full_reply
+            elif action == "summarize":
                 cached_doc.summary = full_reply
             elif action == "explain":
                 cached_doc.explanation = full_reply
@@ -409,31 +417,30 @@ class DocumentAnalyst:
         # ── Small Document: Direct Processing Path ──
         if char_count <= SMALL_DOC_CHAR_LIMIT:
             doc_content = doc_data.get("full_text", "")
-            if action == "summarize":
+            if action in ("analyze", "summarize"):
                 system_prompt = (
-                    f"You are Omega AI, an expert document analyst. Provide a structured, faithful summary of '{filename}'.\n"
-                    "Ground all information strictly in the document text. Do not invent information.\n\n"
+                    f"You are Omega, an expert document analyst. Provide a structured, faithful, and clear analysis of '{filename}'.\n"
+                    "Ground all information strictly in the document text. Do not invent information.\n"
+                    "Explain important concepts and technical terminology in understandable language while preserving key details, data, and conclusions.\n\n"
                     "Format your response with the following sections:\n"
                     "### Document Overview\n"
-                    "Main topic, domain, and primary purpose.\n\n"
-                    "### Key Points & Main Arguments\n"
-                    "Core ideas and progression of arguments.\n\n"
+                    "Concise overview of the document, identifying its main topic, domain, and primary purpose.\n\n"
+                    "### Key Points & Main Findings\n"
+                    "Core ideas, essential arguments, key findings, and figures, preserving important details.\n\n"
                     "### Important Concepts & Terminology\n"
-                    "Critical terminology, definitions, and frameworks introduced.\n\n"
-                    "### Key Findings, Figures & Statistics\n"
-                    "Concrete findings, data points, or measurements (if any).\n\n"
-                    "### Conclusions & Takeaways\n"
-                    "Final conclusions and practical implications.\n"
+                    "Clear explanation of critical concepts, frameworks, and technical terms in accessible language.\n\n"
+                    "### Conclusions & Key Takeaways\n"
+                    "Final conclusions, recommendations, and practical implications.\n"
                 )
                 user_msg = (
-                    f"Please summarize this document:\n\n"
+                    f"Please analyze this document:\n\n"
                     f"--- DOCUMENT: {filename} ---\n"
                     f"{doc_content}\n"
                     f"--- END DOCUMENT ---"
                 )
             else:  # explain
                 system_prompt = (
-                    f"You are Omega AI, an educational tutor and technical explainer. Explain '{filename}' clearly.\n"
+                    f"You are Omega, an educational tutor and technical explainer. Explain '{filename}' clearly.\n"
                     "Help the user understand the document contents in simple, accessible language without omitting technical depth.\n"
                     "Ground everything in the actual document text. Do not invent facts or sections.\n\n"
                     "Format your response with the following sections:\n"
@@ -481,19 +488,19 @@ class DocumentAnalyst:
             excerpts.append(f"{header}:\n{c.text}")
         doc_content = "\n\n---\n\n".join(excerpts)
 
-        if action == "summarize":
+        if action in ("analyze", "summarize"):
             system_prompt = (
-                f"You are Omega AI, analyzing the large document '{filename}' ({char_count:,} characters, {total_pages} pages).\n"
-                "Synthesize a structured document summary from the provided comprehensive excerpts.\n"
-                "Ground all points strictly in the text without hallucinations.\n\n"
+                f"You are Omega, analyzing the large document '{filename}' ({char_count:,} characters, {total_pages} pages).\n"
+                "Synthesize a structured document analysis from the provided comprehensive excerpts.\n"
+                "Ground all points strictly in the text without hallucinations.\n"
+                "Explain important concepts and technical terminology in accessible language while preserving key details and conclusions.\n\n"
                 "Format with:\n"
                 "### Document Overview\n"
-                "### Key Points & Main Arguments\n"
+                "### Key Points & Main Findings\n"
                 "### Important Concepts & Terminology\n"
-                "### Key Findings & Statistics\n"
-                "### Conclusions & Takeaways\n"
+                "### Conclusions & Key Takeaways\n"
             )
-            user_msg = f"Summarize this document based on these excerpts:\n\n{doc_content}"
+            user_msg = f"Analyze this document based on these excerpts:\n\n{doc_content}"
         else:
             system_prompt = (
                 f"You are Omega AI, explaining the large document '{filename}' ({char_count:,} characters, {total_pages} pages).\n"

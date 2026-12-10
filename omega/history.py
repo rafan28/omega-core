@@ -17,10 +17,11 @@ from datetime import datetime
 
 from jarvis.config import get
 from jarvis.logger import setup_logger
+from jarvis.paths import get_data_dir
 
 logger = setup_logger("omega.history")
 
-DB_PATH = os.path.join(os.path.dirname(__file__), "..", "jarvis_memory.db")
+DB_PATH = os.path.join(get_data_dir(), "jarvis_memory.db")
 
 
 class ActionHistory:

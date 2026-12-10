@@ -54,6 +54,13 @@ class LaunchItemRequest(BaseModel):
 # ─── Routes ──────────────────────────────────────────────────────
 
 
+@router.get("/ai/status")
+async def get_ai_status():
+    """Detect whether Ollama is installed, running, and has the configured model."""
+    from omega.ai.ollama_status import check_ollama_status
+    return check_ollama_status(timeout=1.0)
+
+
 @router.get("/search")
 async def search(q: str = "", cat: str = "all", request: Request = None):
     """Ranked desktop search across apps, files, commands, workspaces."""

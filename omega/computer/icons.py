@@ -24,11 +24,12 @@ import threading
 import shutil
 from typing import Optional, List, Dict, Tuple
 
+from jarvis.paths import get_log_dir
+
 logger = logging.getLogger("omega.computer.icons")
 
 # Paths and cache setup
-_PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-_DISK_CACHE_DIR = os.path.join(_PROJECT_ROOT, "logs", "icon_cache")
+_DISK_CACHE_DIR = os.path.join(get_log_dir(), "icon_cache")
 os.makedirs(_DISK_CACHE_DIR, exist_ok=True)
 
 # In-memory dictionary cache: normalized_key -> data:image/png;base64,...

@@ -25,9 +25,19 @@ import psutil
 
 from jarvis.memory import Memory
 from jarvis.actions import (
-    open_application, get_open_windows, action_logger
+    open_application, get_open_windows, action_logger,
+    sanitize_launch_args, sanitize_launch_cwd,
 )
 from jarvis.config import get
+from omega.computer.browser_tabs import (
+    identify_browser,
+    capture_browser_windows_tabs,
+    extract_restorable_tab_urls,
+    get_restorable_active_tab_position,
+    find_existing_browser_window_for_tabs,
+    select_browser_tab,
+    _inspect_hwnd_uia,
+)
 
 # Map common app names to their executables or commands
 APP_EXECUTABLES = {
@@ -66,6 +76,48 @@ EXCLUDED_PROCESSES = {
     "nahimicnotifsys", "browserhost", "uihost", "wslrelay", "openconsole",
     "filecoauth", "onedrive", "vctip", "microsoftstartfeedprovider", "widgetboard"
 }
+
+
+def _attach_browser_fields(target: Dict[str, Any], source: Dict[str, Any]) -> Dict[str, Any]:
+    """Copy browser tab metadata from `source` to `target` when present."""
+    if source.get("browser"):
+        target["browser"] = source["browser"]
+    if isinstance(source.get("tabs"), list) and len(source["tabs"]) > 0:
+        target["tabs"] = source["tabs"]
+    if source.get("active_tab_index") is not None:
+        target["active_tab_index"] = source["active_tab_index"]
+    return target
+
+
+def _build_placement_json(app_info: Dict[str, Any]) -> Optional[str]:
+    """Serialize placement geometry and optional browser tab metadata into JSON."""
+    rect = app_info.get("rect")
+    payload: Dict[str, Any] = {}
+    if isinstance(rect, list) and len(rect) == 4:
+        payload["rect"] = rect
+        payload["width"] = app_info.get("width", rect[2])
+        payload["height"] = app_info.get("height", rect[3])
+    elif rect:
+        payload["rect"] = rect
+
+    _attach_browser_fields(payload, app_info)
+    return json.dumps(payload) if payload else None
+
+
+def _strip_browser_url_args(args: List[str]) -> List[str]:
+    """Preserve non-URL browser switches (e.g. --profile-directory) while removing old URLs/--new-window."""
+    kept: List[str] = []
+    for a in args or []:
+        s = str(a).strip()
+        if not s:
+            continue
+        low = s.lower()
+        if low in ("--new-window", "--restore-last-session"):
+            continue
+        if low.startswith(("http://", "https://", "about:", "edge://", "chrome://", "brave://")):
+            continue
+        kept.append(s)
+    return kept
 
 
 def _is_background_service(app_name: str, exe_path: str) -> bool:
@@ -257,7 +309,8 @@ class WorkspaceManager:
                 app_name = w.get("app", "")
                 target = exe if exe else APP_EXECUTABLES.get(app_lower, app_lower)
 
-            dedup_key = (str(target).lower(), title.lower())
+            is_browser = identify_browser(app_name=app_name, exe_path=exe, target=target) is not None
+            dedup_key = (str(target).lower(), title.lower(), w.get("hwnd") if is_browser else None)
             if dedup_key in seen_targets:
                 continue
             seen_targets.add(dedup_key)
@@ -270,13 +323,16 @@ class WorkspaceManager:
             mon_device = mon_raw.get("device", "") if isinstance(mon_raw, dict) else str(mon_raw or "")
             mon_rect = mon_raw.get("monitor_rect") if isinstance(mon_raw, dict) else None
 
+            clean_args = sanitize_launch_args(target, w.get("args"))
+            clean_cwd = sanitize_launch_cwd(target, w.get("cwd")) or ""
+
             captured.append({
                 "app": app_name,
                 "title": title,
                 "exe": exe,
                 "target": target,
-                "args": w.get("args") or "",
-                "cwd": w.get("cwd") or "",
+                "args": clean_args,
+                "cwd": clean_cwd,
                 "rect": w.get("rect", [0, 0, 800, 600]),
                 "width": w.get("width", 800),
                 "height": w.get("height", 600),
@@ -287,6 +343,12 @@ class WorkspaceManager:
                 "is_restorable": resolvable,
                 "unreliable_reason": None if resolvable else "Cannot resolve executable target",
             })
+
+        # Enrich any open browser windows (Edge, Chrome, Brave) with ordered tab URLs & active tab
+        try:
+            capture_browser_windows_tabs(captured)
+        except Exception as e:
+            action_logger.debug(f"Browser tab capture skipped due to error: {e}")
 
         return captured
 
@@ -321,13 +383,9 @@ class WorkspaceManager:
             if description:
                 self.memory.update_workspace(clean_name, description=description)
 
-        # Store app definitions with geometry, arguments, cwd, monitor, & state
+        # Store app definitions with geometry, arguments, cwd, monitor, state, and browser tabs
         for idx, app_info in enumerate(captured_apps):
-            placement_str = json.dumps({
-                "rect": app_info.get("rect"),
-                "width": app_info.get("width"),
-                "height": app_info.get("height"),
-            })
+            placement_str = _build_placement_json(app_info)
             self.memory.add_app_to_workspace(
                 workspace_name=clean_name,
                 app_name=app_info.get("app") or app_info.get("title") or "App",
@@ -344,7 +402,7 @@ class WorkspaceManager:
         snapshot_payload = {
             "captured_at": datetime.now().isoformat(),
             "windows": [
-                {
+                _attach_browser_fields({
                     "app": a.get("app") or a.get("title"),
                     "title": a.get("title", ""),
                     "exe": a.get("exe", ""),
@@ -354,7 +412,7 @@ class WorkspaceManager:
                     "rect": a.get("rect"),
                     "state": a.get("state", "normal"),
                     "monitor": a.get("monitor"),
-                }
+                }, a)
                 for a in captured_apps
             ]
         }
@@ -399,12 +457,7 @@ class WorkspaceManager:
                     aname = app.get("app_name") or app.get("name") or "Application"
                     executable = app.get("executable_path") or app.get("target") or APP_EXECUTABLES.get(aname.lower(), aname)
                     rect = app.get("rect")
-                    if isinstance(rect, list) and len(rect) == 4:
-                        placement_str = json.dumps({"rect": rect, "width": rect[2], "height": rect[3]})
-                    elif rect:
-                        placement_str = json.dumps({"rect": rect})
-                    else:
-                        placement_str = None
+                    placement_str = _build_placement_json(app)
                     state = app.get("state", "normal")
                     args = app.get("args") or ""
                     cwd = app.get("cwd") or ""
@@ -422,7 +475,7 @@ class WorkspaceManager:
                         monitor=monitor,
                     )
                     app_names.append(aname)
-                    snapshot_windows.append({
+                    snapshot_windows.append(_attach_browser_fields({
                         "app": aname,
                         "title": app.get("title", aname),
                         "exe": executable,
@@ -432,7 +485,7 @@ class WorkspaceManager:
                         "rect": rect,
                         "state": state,
                         "monitor": monitor,
-                    })
+                    }, app))
                 else:
                     astr = str(app)
                     executable = APP_EXECUTABLES.get(astr.lower(), astr)
@@ -503,12 +556,7 @@ class WorkspaceManager:
                     aname = app.get("app_name") or app.get("name") or "Application"
                     executable = app.get("executable_path") or app.get("target") or APP_EXECUTABLES.get(aname.lower(), aname)
                     rect = app.get("rect")
-                    if isinstance(rect, list) and len(rect) == 4:
-                        placement_str = json.dumps({"rect": rect, "width": rect[2], "height": rect[3]})
-                    elif rect:
-                        placement_str = json.dumps({"rect": rect})
-                    else:
-                        placement_str = None
+                    placement_str = _build_placement_json(app)
                     state = app.get("state", "normal")
                     args = app.get("args") or ""
                     cwd = app.get("cwd") or ""
@@ -525,7 +573,7 @@ class WorkspaceManager:
                         cwd=cwd,
                         monitor=monitor,
                     )
-                    snapshot_windows.append({
+                    snapshot_windows.append(_attach_browser_fields({
                         "app": aname,
                         "title": app.get("title", aname),
                         "exe": executable,
@@ -535,7 +583,7 @@ class WorkspaceManager:
                         "rect": rect,
                         "state": state,
                         "monitor": monitor,
-                    })
+                    }, app))
                 else:
                     astr = str(app)
                     executable = APP_EXECUTABLES.get(astr.lower(), astr)
@@ -701,17 +749,19 @@ class WorkspaceManager:
                 missing_apps.append(a.get("app_name") or target)
 
             rect = None
+            placement_extra: Dict[str, Any] = {}
             if a.get("placement_json"):
                 try:
                     p = json.loads(a["placement_json"])
                     if isinstance(p, dict):
                         rect = p.get("rect")
+                        placement_extra = p
                     elif isinstance(p, list):
                         rect = p
                 except Exception:
                     pass
 
-            enriched_apps.append({
+            enriched_item = {
                 "id": a.get("id"),
                 "app_name": a.get("app_name"),
                 "executable_path": a.get("executable_path") or target,
@@ -723,7 +773,9 @@ class WorkspaceManager:
                 "rect": rect,
                 "monitor": a.get("monitor") or "",
                 "is_restorable": resolvable,
-            })
+            }
+            _attach_browser_fields(enriched_item, placement_extra)
+            enriched_apps.append(enriched_item)
 
         return {
             **ws,
@@ -779,10 +831,22 @@ class WorkspaceManager:
         for app in apps:
             app_name = app.get("app_name", "Application")
             executable = app.get("executable_path") or app_name
-            args = app.get("args")
-            cwd = app.get("cwd")
+            args = sanitize_launch_args(executable, app.get("args"))
+            cwd = sanitize_launch_cwd(executable, app.get("cwd"))
 
-            if skip_if_running and self._is_app_running(app_name, executable):
+            # Extract any browser tab URLs stored inside placement_json
+            tab_urls = []
+            if app.get("placement_json"):
+                try:
+                    p = json.loads(app["placement_json"])
+                    if isinstance(p, dict) and p.get("tabs"):
+                        tab_urls = extract_restorable_tab_urls(p["tabs"])
+                except Exception:
+                    pass
+
+            if tab_urls:
+                args = _strip_browser_url_args(args) + ["--new-window"] + tab_urls
+            elif skip_if_running and self._is_app_running(app_name, executable):
                 already_running.append(app_name)
                 details.append({
                     "app": app_name,
@@ -850,6 +914,7 @@ class WorkspaceManager:
             "details": details,
             "total_apps": total,
             "message": msg,
+            **({"error": msg} if not success else {}),
         }
 
     def restore_workspace(
@@ -876,10 +941,163 @@ class WorkspaceManager:
             res.setdefault("action", "restored")
             return res
 
-        # Fallback to launch_workspace if no snapshot exists
+        # Fallback to launch_workspace + app geometry/tab restoration if no snapshot row exists
         res = self.launch_workspace(name, delay_between_apps=actual_delay, skip_if_running=skip_if_running)
+        if res.get("success"):
+            raw_apps = self.memory.get_workspace_apps(name)
+            synth_windows = []
+            for a in raw_apps:
+                rect = None
+                extra: Dict[str, Any] = {}
+                if a.get("placement_json"):
+                    try:
+                        p = json.loads(a["placement_json"])
+                        if isinstance(p, dict):
+                            rect = p.get("rect")
+                            extra = p
+                        else:
+                            rect = p
+                    except Exception:
+                        pass
+                synth_item = {
+                    "app": a.get("app_name", ""),
+                    "title": a.get("window_title") or a.get("app_name", ""),
+                    "rect": rect,
+                    "state": a.get("state") or "normal",
+                }
+                _attach_browser_fields(synth_item, extra)
+                synth_windows.append(synth_item)
+            if synth_windows and (reposition_windows or any(w.get("tabs") for w in synth_windows)):
+                self._start_reposition_thread(synth_windows, reposition_geometry=reposition_windows)
         res["action"] = "launched"
         return res
+
+    def _start_reposition_thread(
+        self,
+        windows: List[Dict[str, Any]],
+        reposition_geometry: bool = True,
+        pre_existing_hwnds: Optional[set] = None,
+    ) -> None:
+        """
+        Reposition restored application windows and restore active browser tabs
+        with bounded polling in a background thread.
+        """
+        def _async_reposition():
+            try:
+                import ctypes
+                user32 = ctypes.windll.user32
+                h_desk = user32.OpenDesktopW("default", 0, False, 0x01FF)
+                if h_desk:
+                    user32.SetThreadDesktop(h_desk)
+            except Exception:
+                pass
+
+            from omega.computer.windows import find_window, move_window, maximize_window, minimize_window, focus_window
+
+            baseline_hwnds = set(pre_existing_hwnds or ())
+            claimed_hwnds = set()
+
+            pending = []
+            for w in windows:
+                item = dict(w)
+                tabs = item.get("tabs")
+                tab_urls = extract_restorable_tab_urls(tabs) if tabs else []
+                item["_tab_urls"] = tab_urls
+                item["_active_tab_pos"] = (
+                    get_restorable_active_tab_position(tabs, item.get("active_tab_index"))
+                    if tab_urls else None
+                )
+                item["_geometry_done"] = not reposition_geometry
+                item["_tab_done"] = item["_active_tab_pos"] is None
+                pending.append(item)
+
+            attempts = 0
+            # Bounded polling for up to 12 seconds (48 * 0.25s)
+            while pending and attempts < 48:
+                attempts += 1
+                time.sleep(0.25)
+
+                live_windows_snapshot: Optional[List[Dict[str, Any]]] = None
+                still_pending = []
+
+                for item in pending:
+                    rect = item.get("rect")
+                    title = item.get("title")
+                    app = item.get("app")
+                    state = item.get("state")
+                    browser_id = item.get("browser") or identify_browser(app_name=app, target=item.get("target"), exe_path=item.get("exe"))
+
+                    hwnd = item.get("_matched_hwnd")
+                    expected_count = len(item.get("_tab_urls") or [])
+                    if not hwnd:
+                        if browser_id:
+                            if live_windows_snapshot is None:
+                                try:
+                                    live_windows_snapshot = get_open_windows()
+                                except Exception:
+                                    live_windows_snapshot = []
+                            # Prefer newly spawned windows of the matching browser not yet claimed
+                            for lw in live_windows_snapshot:
+                                lw_hwnd = lw.get("hwnd")
+                                if not lw_hwnd or lw_hwnd in claimed_hwnds or lw_hwnd in baseline_hwnds:
+                                    continue
+                                if identify_browser(app_name=lw.get("app"), exe_path=lw.get("exe")) == browser_id:
+                                    # When restoring browser tabs, require an actual tabbed browser window (skip dialogs/popups like 'Restore pages')
+                                    if expected_count > 0:
+                                        try:
+                                            lw_tabs, _ = _inspect_hwnd_uia(int(lw_hwnd))
+                                            if len(lw_tabs) < expected_count:
+                                                continue
+                                        except Exception:
+                                            continue
+                                    hwnd = lw_hwnd
+                                    break
+                        if not hwnd and not (browser_id and expected_count > 0):
+                            cand = find_window(title_substring=title[:25] if title else None, app_name=app)
+                            if cand and cand not in claimed_hwnds and (not browser_id or cand not in baseline_hwnds):
+                                hwnd = cand
+
+                    if hwnd:
+                        item["_matched_hwnd"] = hwnd
+                        claimed_hwnds.add(hwnd)
+
+                        if not item["_geometry_done"]:
+                            try:
+                                if state == "maximized":
+                                    maximize_window(hwnd=hwnd, title=title, app=app)
+                                    focus_window(hwnd=hwnd)
+                                elif state == "minimized":
+                                    minimize_window(hwnd=hwnd, title=title, app=app)
+                                else:
+                                    if rect and len(rect) == 4:
+                                        l, t, r, b = rect
+                                        move_window(x=l, y=t, width=r - l, height=b - t, hwnd=hwnd, title=title, app=app)
+                                    focus_window(hwnd=hwnd)
+                            except Exception as e:
+                                action_logger.debug(f"Window repositioning note: {e}")
+                            item["_geometry_done"] = True
+
+                        if not item["_tab_done"]:
+                            active_pos = item["_active_tab_pos"]
+                            try:
+                                live_tabs, _ = _inspect_hwnd_uia(int(hwnd))
+                                if len(live_tabs) >= max(expected_count, active_pos + 1):
+                                    if live_tabs[active_pos].get("active"):
+                                        item["_tab_done"] = True
+                                    else:
+                                        select_browser_tab(int(hwnd), active_pos)
+                                        verify_tabs, _ = _inspect_hwnd_uia(int(hwnd))
+                                        if len(verify_tabs) > active_pos and verify_tabs[active_pos].get("active"):
+                                            item["_tab_done"] = True
+                            except Exception as e:
+                                action_logger.debug(f"Browser active tab selection note: {e}")
+
+                    if not (item["_geometry_done"] and item["_tab_done"]):
+                        still_pending.append(item)
+
+                pending = still_pending
+
+        threading.Thread(target=_async_reposition, daemon=True, name="omega-window-restore").start()
 
     def _restore_from_snapshot_data(
         self,
@@ -892,21 +1110,94 @@ class WorkspaceManager:
         windows = snapshot_data.get("windows", [])
         action_logger.info(f"Restoring workspace '{workspace_name}' ({len(windows)} windows)")
 
+        # Take one snapshot of currently visible windows before launching anything
+        try:
+            open_windows_before = get_open_windows()
+        except Exception:
+            open_windows_before = []
+        pre_existing_hwnds = {w.get("hwnd") for w in open_windows_before if w.get("hwnd")}
+
         launched = []
         already_running = []
         failed = []
         details = []
         seen_targets = set()
+        restore_track_windows: List[Dict[str, Any]] = []
+        launched_browsers_count: Dict[str, int] = {}
 
         for win in windows:
             app = win.get("app", "")
             target = win.get("target") or win.get("exe") or APP_EXECUTABLES.get(app.lower(), app)
-            if not target or target.lower() in seen_targets:
+            if not target:
                 continue
-            seen_targets.add(target.lower())
 
-            args = win.get("args")
-            cwd = win.get("cwd")
+            tab_urls = extract_restorable_tab_urls(win.get("tabs"))
+            browser_id = win.get("browser") or identify_browser(app_name=app, target=target, exe_path=win.get("exe"))
+
+            # Preserve distinct browser windows (each with its own tab list) while deduping identical entries
+            if browser_id and tab_urls:
+                dedup_key = ("browser", target.lower(), tuple(tab_urls))
+            else:
+                dedup_key = ("app", target.lower())
+
+            if dedup_key in seen_targets:
+                continue
+            seen_targets.add(dedup_key)
+
+            args = sanitize_launch_args(target, win.get("args"))
+            cwd = sanitize_launch_cwd(target, win.get("cwd"))
+            track_win = dict(win)
+
+            if browser_id and tab_urls:
+                existing_hwnd = find_existing_browser_window_for_tabs(browser_id, tab_urls, open_windows_before)
+                if existing_hwnd:
+                    track_win["_matched_hwnd"] = existing_hwnd
+                    already_running.append(app)
+                    details.append({
+                        "app": app,
+                        "status": "already_running",
+                        "target": target,
+                        "tabs_count": len(tab_urls),
+                        "message": f"Already open with {len(tab_urls)} saved tab(s)",
+                    })
+                    restore_track_windows.append(track_win)
+                    continue
+
+                # Build clean '--new-window <url1> <url2> ...' args preserving non-URL browser switches
+                base_flags = _strip_browser_url_args(args)
+                launch_args = base_flags + ["--new-window"] + tab_urls
+
+                # Brief stagger if launching multiple new windows of the same browser
+                prev_cnt = launched_browsers_count.get(browser_id, 0)
+                if prev_cnt > 0:
+                    time.sleep(0.6)
+                launched_browsers_count[browser_id] = prev_cnt + 1
+
+                res = open_application(target, args=launch_args, cwd=cwd)
+                if res.get("success"):
+                    launched.append(app)
+                    details.append({
+                        "app": app,
+                        "status": "launching",
+                        "target": target,
+                        "pid": res.get("pid"),
+                        "tabs_count": len(tab_urls),
+                        "message": f"Launched with {len(tab_urls)} saved tab(s)",
+                    })
+                else:
+                    err = res.get("error", "Launch target unavailable")
+                    failed.append({"app": app, "error": err})
+                    details.append({
+                        "app": app,
+                        "status": "failed",
+                        "target": target,
+                        "error": err,
+                        "message": f"Failed: {err}",
+                    })
+                restore_track_windows.append(track_win)
+                if delay > 0:
+                    time.sleep(delay)
+                continue
 
             if skip_if_running and self._is_app_running(app, target):
                 already_running.append(app)
@@ -943,53 +1234,17 @@ class WorkspaceManager:
 
                 if delay > 0:
                     time.sleep(delay)
+            restore_track_windows.append(track_win)
 
         self.memory.update_workspace_used(workspace_name)
 
-        # Reposition windows with bounded polling in a background thread
-        if reposition:
-            def _async_reposition():
-                try:
-                    import ctypes
-                    user32 = ctypes.windll.user32
-                    h_desk = user32.OpenDesktopW("default", 0, False, 0x01FF)
-                    if h_desk:
-                        user32.SetThreadDesktop(h_desk)
-                except Exception:
-                    pass
-
-                from omega.computer.windows import find_window, move_window, maximize_window, focus_window
-                pending = list(windows)
-                repositioned_hwnds = set()
-                attempts = 0
-
-                # Bounded polling for up to 8 seconds (32 * 0.25s)
-                while pending and attempts < 32:
-                    attempts += 1
-                    time.sleep(0.25)
-                    still_pending = []
-                    for win in pending:
-                        rect = win.get("rect")
-                        title = win.get("title")
-                        app = win.get("app")
-                        state = win.get("state")
-                        hwnd = find_window(title_substring=title[:25] if title else None, app_name=app)
-                        if hwnd and hwnd not in repositioned_hwnds:
-                            try:
-                                if state == "maximized":
-                                    maximize_window(hwnd=hwnd, title=title, app=app)
-                                elif rect and len(rect) == 4:
-                                    l, t, r, b = rect
-                                    move_window(x=l, y=t, width=r - l, height=b - t, hwnd=hwnd, title=title, app=app)
-                                focus_window(hwnd=hwnd)
-                                repositioned_hwnds.add(hwnd)
-                            except Exception as e:
-                                action_logger.debug(f"Window repositioning note: {e}")
-                        else:
-                            still_pending.append(win)
-                    pending = still_pending
-
-            threading.Thread(target=_async_reposition, daemon=True, name="omega-window-restore").start()
+        # Reposition windows and activate saved browser tabs with bounded polling
+        if reposition or any(extract_restorable_tab_urls(w.get("tabs")) for w in restore_track_windows):
+            self._start_reposition_thread(
+                restore_track_windows,
+                reposition_geometry=reposition,
+                pre_existing_hwnds=pre_existing_hwnds,
+            )
 
         total = len(seen_targets)
         success = (len(launched) > 0 or len(already_running) > 0)
@@ -999,9 +1254,11 @@ class WorkspaceManager:
         for d in details:
             st = d["status"]
             if st == "launching":
-                lines.append(f"• {d['app']}: Launching")
+                tab_note = f" ({d['tabs_count']} tabs)" if d.get("tabs_count") else ""
+                lines.append(f"• {d['app']}: Launching{tab_note}")
             elif st == "already_running":
-                lines.append(f"• {d['app']}: Already running")
+                tab_note = f" ({d['tabs_count']} tabs)" if d.get("tabs_count") else ""
+                lines.append(f"• {d['app']}: Already running{tab_note}")
             elif st == "failed":
                 lines.append(f"• {d['app']}: Failed — {d.get('error', 'unavailable')}")
 
@@ -1021,6 +1278,7 @@ class WorkspaceManager:
             "failed": failed,
             "details": details,
             "message": msg,
+            **({"error": msg} if not success else {}),
         }
 
     # ── Compatibility Aliases ─────────────────────────────────────

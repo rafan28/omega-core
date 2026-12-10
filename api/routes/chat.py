@@ -44,7 +44,8 @@ async def chat(
     try:
         reply = jarvis.chat(request.message, context=context)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"LLM error: {str(e)}")
+        from omega.ai.ollama_status import format_ollama_error
+        raise HTTPException(status_code=500, detail=format_ollama_error(e))
 
     return ChatResponse(
         reply=reply,
@@ -101,7 +102,8 @@ async def chat_stream(
             yield "data: [DONE]\n\n"
 
         except Exception as e:
-            yield f"data: [ERROR] {str(e)}\n\n"
+            from omega.ai.ollama_status import format_ollama_error
+            yield f"data: [ERROR] {format_ollama_error(e)}\n\n"
 
     return StreamingResponse(
         generate(),

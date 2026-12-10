@@ -3,14 +3,17 @@ import os
 import json
 import faiss
 from sentence_transformers import SentenceTransformer
+from jarvis.paths import get_data_dir, get_bundled_model_dir
 
-EMBEDDINGS_DIR = os.path.join(os.path.dirname(__file__), "..", "embeddings")
+EMBEDDINGS_DIR = os.path.join(get_data_dir(), "embeddings")
 DIMENSION = 384  # all-MiniLM-L6-v2 produces 384-dimensional vectors
 
 class Embedder:
     def __init__(self, model_name="all-MiniLM-L6-v2"):
         print("[Embedder] Loading embedding model...")
-        self.model = SentenceTransformer(model_name)
+        bundled = get_bundled_model_dir(model_name)
+        model_source = bundled if bundled else model_name
+        self.model = SentenceTransformer(model_source)
         self.embeddings_dir = EMBEDDINGS_DIR
         self._ensure_dir()
 
@@ -36,7 +39,7 @@ class Embedder:
         """Load FAISS index and metadata from disk on startup."""
         if os.path.exists(self._faiss_path()) and os.path.exists(self._metadata_path()):
             self.faiss_index = faiss.read_index(self._faiss_path())
-            with open(self._metadata_path(), "r") as f:
+            with open(self._metadata_path(), "r", encoding="utf-8") as f:
                 self.metadata = json.load(f)
             print(f"[Embedder] Loaded {len(self.metadata)} embeddings from disk.")
         else:
@@ -45,7 +48,7 @@ class Embedder:
     def _save_index(self):
         """Persist FAISS index and metadata to disk."""
         faiss.write_index(self.faiss_index, self._faiss_path())
-        with open(self._metadata_path(), "w") as f:
+        with open(self._metadata_path(), "w", encoding="utf-8") as f:
             json.dump(self.metadata, f, indent=2)
 
     def _normalize(self, vector):

@@ -1,4 +1,13 @@
 import React, { useState, useEffect, useCallback } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { confirm as tauriConfirm } from "@tauri-apps/plugin-dialog";
+import {
+  IconScreenShare,
+  IconPlayerPlay,
+  IconPencil,
+  IconCopy,
+  IconTrash,
+} from "@tabler/icons-react";
 import {
   listWorkspacesApi,
   getWorkspaceDetailsApi,
@@ -120,10 +129,17 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
     }
   }, [view, refreshWorkspaces, loadDesktopWindows]);
 
-  // If opened directly with initialWorkspaceName and editor view
+  // If opened directly with initialWorkspaceName for editor or progress restore
+  const initialActionTriggeredRef = React.useRef<string>("");
   useEffect(() => {
+    const triggerKey = `${initialView}:${initialWorkspaceName}`;
+    if (initialActionTriggeredRef.current === triggerKey) return;
     if (initialView === "editor" && initialWorkspaceName) {
+      initialActionTriggeredRef.current = triggerKey;
       handleStartEditByName(initialWorkspaceName);
+    } else if (initialView === "progress" && initialWorkspaceName) {
+      initialActionTriggeredRef.current = triggerKey;
+      handleRestoreWorkspace(initialWorkspaceName);
     }
   }, [initialView, initialWorkspaceName]);
 
@@ -220,6 +236,9 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
           rect: a.rect || null,
           monitor: a.monitor || "",
           is_restorable: a.is_restorable ?? true,
+          ...(a.browser ? { browser: a.browser } : {}),
+          ...(Array.isArray(a.tabs) && a.tabs.length > 0 ? { tabs: a.tabs } : {}),
+          ...(a.active_tab_index !== undefined ? { active_tab_index: a.active_tab_index } : {}),
         };
       });
 
@@ -382,6 +401,9 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
       state: w.state || "normal",
       monitor: w.monitor || "",
       is_restorable: w.is_restorable ?? true,
+      ...(w.browser ? { browser: w.browser } : {}),
+      ...(Array.isArray(w.tabs) && w.tabs.length > 0 ? { tabs: w.tabs } : {}),
+      ...(w.active_tab_index !== undefined ? { active_tab_index: w.active_tab_index } : {}),
     }));
 
     if (mode === "replace") {
@@ -451,9 +473,33 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
 
   // ─── Delete Action ───
   const handleDeleteWorkspace = async (wsName: string) => {
-    if (!window.confirm(`Are you sure you want to delete workspace '${wsName}'?`)) {
+    const promptMessage = `Are you sure you want to delete workspace '${wsName}'?`;
+    let confirmed = false;
+    const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+    try {
+      if (isTauri) {
+        await invoke("set_modal_dialog_open", { open: true }).catch(() => {});
+        try {
+          confirmed = await tauriConfirm(promptMessage, {
+            title: "Delete Workspace",
+            kind: "warning",
+          });
+        } finally {
+          await invoke("set_modal_dialog_open", { open: false }).catch(() => {});
+        }
+      } else {
+        confirmed = window.confirm(promptMessage);
+      }
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "Could not open confirmation dialog");
       return;
     }
+
+    if (!confirmed) {
+      return;
+    }
+
     try {
       await deleteWorkspaceApi(wsName);
       showToast(`Deleted workspace '${wsName}'`);
@@ -478,7 +524,13 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
         res.message ||
           `Completed: ${res.apps_launched || 0} launched, ${res.apps_already_running || 0} active, ${res.apps_failed || 0} failed.`
       );
-      showToast(`Restored workspace '${wsName}'`);
+      if ((res.apps_failed || 0) > 0 && (res.apps_launched || 0) === 0 && (res.apps_already_running || 0) === 0) {
+        showToast(`Failed to restore workspace '${wsName}'`);
+      } else if ((res.apps_failed || 0) > 0) {
+        showToast(`Partially restored '${wsName}' (${res.apps_failed} failed)`);
+      } else {
+        showToast(`Restored workspace '${wsName}'`);
+      }
     } catch (e) {
       const errMsg = e instanceof Error ? e.message : "Failed to restore workspace";
       setProgressSummary(`Restoration failed: ${errMsg}`);
@@ -493,7 +545,6 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
       {/* ─── HEADER BAR ─── */}
       <div className="omega-ws-header">
         <div className="omega-ws-header-left">
-          <span className="omega-ws-icon">⊞</span>
           <span className="omega-ws-title">
             {view === "list" && "Workspaces"}
             {view === "preview" && "Save Desktop State"}
@@ -506,7 +557,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
             <>
               <button
                 type="button"
-                className="omega-ws-btn omega-ws-btn--ghost"
+                className="omega-ws-btn omega-ws-btn--capture"
                 onClick={() => {
                   setCaptureName("");
                   setCaptureDesc("");
@@ -515,7 +566,8 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                 }}
                 title="Capture open desktop windows into a new profile"
               >
-                📸 Capture Desktop
+                <IconScreenShare size={14} stroke={1.8} className="omega-ws-btn-icon" />
+                <span>Capture Desktop</span>
               </button>
               <button
                 type="button"
@@ -565,10 +617,11 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
               <div className="omega-ws-empty-actions">
                 <button
                   type="button"
-                  className="omega-ws-btn omega-ws-btn--primary"
+                  className="omega-ws-btn omega-ws-btn--capture"
                   onClick={() => setView("preview")}
                 >
-                  📸 Capture Current Desktop
+                  <IconScreenShare size={14} stroke={1.8} className="omega-ws-btn-icon" />
+                  <span>Capture Current Desktop</span>
                 </button>
                 <button
                   type="button"
@@ -634,23 +687,26 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                         onClick={() => handleRestoreWorkspace(ws.name)}
                         title={`Restore ${ws.name} workspace`}
                       >
-                        ▶ Restore
+                        <IconPlayerPlay size={13} stroke={2} fill="currentColor" className="omega-ws-action-icon" />
+                        <span>Restore</span>
                       </button>
                       <button
                         type="button"
-                        className="omega-ws-action-btn"
+                        className="omega-ws-action-btn omega-ws-action-btn--edit"
                         onClick={() => handleStartEdit(ws)}
                         title="Edit profile, applications, and window geometry"
                       >
-                        ✎ Edit
+                        <IconPencil size={13} stroke={1.8} className="omega-ws-action-icon" />
+                        <span>Edit</span>
                       </button>
                       <button
                         type="button"
-                        className="omega-ws-action-btn"
+                        className="omega-ws-action-btn omega-ws-action-btn--duplicate"
                         onClick={() => handleOpenDuplicate(ws.name)}
                         title="Duplicate workspace profile"
                       >
-                        ❐ Duplicate
+                        <IconCopy size={13} stroke={1.8} className="omega-ws-action-icon" />
+                        <span>Duplicate</span>
                       </button>
                       <button
                         type="button"
@@ -658,7 +714,8 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                         onClick={() => handleDeleteWorkspace(ws.name)}
                         title="Delete workspace profile"
                       >
-                        🗑
+                        <IconTrash size={13} stroke={1.8} className="omega-ws-action-icon" />
+                        <span>Delete</span>
                       </button>
                     </div>
                   </div>
@@ -761,6 +818,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                         Target: <code>{win.target || win.exe || win.app}</code>
                         {win.state === "maximized" && <span> · Maximized</span>}
                         {win.monitor && <span> · {win.monitor}</span>}
+                        {win.tabs && win.tabs.length > 0 && <span> · {win.tabs.length} tabs</span>}
                         {win.args && <span> · Args: {win.args}</span>}
                       </div>
                     </div>
@@ -854,7 +912,8 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                 onClick={handleOpenRecapture}
                 title="Scan current open desktop windows and import them"
               >
-                📸 Re-capture Desktop State
+                <IconScreenShare size={13} stroke={1.8} style={{ verticalAlign: "middle", marginRight: 4 }} />
+                <span>Re-capture Desktop State</span>
               </button>
               <span>·</span>
               <button
@@ -870,7 +929,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
           {/* Applications Editor List */}
           {editApps.length === 0 && !showAddForm ? (
             <div className="omega-ws-empty-sub">
-              No applications configured yet. Click <strong>+ Add Application</strong> or <strong>📸 Re-capture Desktop State</strong>.
+              No applications configured yet. Click <strong>+ Add Application</strong> or <strong>Re-capture Desktop State</strong>.
             </div>
           ) : (
             <div className="omega-ws-apps-editor-list">
@@ -1302,7 +1361,10 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
       {showRecaptureModal && (
         <div className="omega-ws-modal-overlay" onClick={() => setShowRecaptureModal(false)}>
           <div className="omega-ws-modal-card omega-ws-modal-card--wide" onClick={(e) => e.stopPropagation()}>
-            <div className="omega-ws-modal-title">📸 Re-capture Open Desktop Windows</div>
+            <div className="omega-ws-modal-title">
+              <IconScreenShare size={15} stroke={1.8} style={{ marginRight: 6, verticalAlign: "middle", color: "var(--accent)" }} />
+              Re-capture Open Desktop Windows
+            </div>
             <div className="omega-ws-modal-sub">
               Select which currently running applications to import into <strong>{editName || "this workspace"}</strong>.
             </div>

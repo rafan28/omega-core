@@ -160,10 +160,9 @@ def launch_workspace(
     result = wm.launch_workspace(name, delay_between_apps=0.05)
 
     if not result.get("success"):
-        raise HTTPException(
-            status_code=404,
-            detail=result.get("error", "Failed to launch workspace."),
-        )
+        err = result.get("error") or result.get("message") or "Failed to launch workspace."
+        status = 404 if "not found" in str(err).lower() else 400
+        raise HTTPException(status_code=status, detail=err)
 
     return result
 
@@ -194,9 +193,8 @@ def restore_snapshot(
     result = wm.restore_workspace(name, reposition_windows=True, delay_between_apps=0.05)
 
     if not result.get("success"):
-        raise HTTPException(
-            status_code=404,
-            detail=result.get("error", "Failed to restore workspace."),
-        )
+        err = result.get("error") or result.get("message") or "Failed to restore workspace."
+        status = 404 if "not found" in str(err).lower() else 400
+        raise HTTPException(status_code=status, detail=err)
 
     return result

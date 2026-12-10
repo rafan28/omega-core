@@ -96,47 +96,71 @@ def find_window(title_substring=None, app_name=None):
     except Exception:
         pass
 
-    t = (title_substring or "").lower()
+    t = (title_substring or "").lower().strip()
     raw_a = (app_name or "").lower().replace(".exe", "").strip()
     target_pname = APP_PROCESS_ALIASES.get(raw_a, raw_a)
-    match = None
+    candidates = []
 
     def cb(hwnd, _):
-        nonlocal match
-        if match:
-            return
         if not win32gui.IsWindowVisible(hwnd):
             return
         title = win32gui.GetWindowText(hwnd)
-        if not title:
+        if not title or title.strip() == "Omega":
             return
-        lower_title = title.lower()
-        if t and t in lower_title:
-            match = hwnd
+        try:
+            rect = win32gui.GetWindowRect(hwnd)
+            if rect[2] - rect[0] <= 100 or rect[3] - rect[1] <= 100:
+                return
+        except Exception:
             return
-        if raw_a and raw_a in lower_title:
-            match = hwnd
-            return
-        if target_pname and target_pname in lower_title:
-            match = hwnd
-            return
-        if raw_a or target_pname:
-            try:
-                import win32process, psutil
-                _, pid = win32process.GetWindowThreadProcessId(hwnd)
-                pname = psutil.Process(pid).name().lower().replace(".exe", "")
-                if pname in (raw_a, target_pname) or raw_a in pname or target_pname in pname or pname in raw_a:
-                    rect = win32gui.GetWindowRect(hwnd)
-                    if rect[2] - rect[0] > 100 and rect[3] - rect[1] > 100:
-                        match = hwnd
-            except Exception:
-                pass
+        pname = ""
+        try:
+            import win32process, psutil
+            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+            pname = psutil.Process(pid).name().lower().replace(".exe", "")
+        except Exception:
+            pass
+        candidates.append((hwnd, title.lower(), pname))
 
     try:
         win32gui.EnumWindows(cb, None)
     except Exception:
         pass
-    return match
+
+    def _pname_matches(pname: str) -> bool:
+        if not pname:
+            return False
+        if raw_a and (pname == raw_a or raw_a in pname or pname in raw_a):
+            return True
+        if target_pname and (pname == target_pname or target_pname in pname or pname in target_pname):
+            return True
+        return False
+
+    # Priority 1: Both title substring and process name match
+    if t and (raw_a or target_pname):
+        for hwnd, lower_title, pname in candidates:
+            if t in lower_title and _pname_matches(pname):
+                return hwnd
+
+    # Priority 2: Exact process name match (handles browsers/editors opening with a new tab/title)
+    if raw_a or target_pname:
+        for hwnd, _lower_title, pname in candidates:
+            if _pname_matches(pname):
+                return hwnd
+
+    # Priority 3: Title substring match alone
+    if t:
+        for hwnd, lower_title, _pname in candidates:
+            if t in lower_title:
+                return hwnd
+
+    # Priority 4: App name in window title (fallback for UWP ApplicationFrameHost)
+    if raw_a or target_pname:
+        for hwnd, lower_title, _pname in candidates:
+            if (raw_a and raw_a in lower_title) or (target_pname and target_pname in lower_title):
+                return hwnd
+
+    return None
 
 
 def _apply(hwnd, show_cmd=None, geom=None, close=False):

@@ -18,6 +18,7 @@ import threading
 
 from rapidfuzz import fuzz
 from jarvis.logger import setup_logger
+from jarvis.paths import get_log_dir
 from omega.history import ActionHistory
 
 logger = setup_logger("omega.search")
@@ -27,7 +28,7 @@ logger = setup_logger("omega.search")
 # hang interpreter shutdown under pytest.
 
 # Cache directory for UWP/Start-Menu app list (refreshed periodically)
-_CACHE_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "logs")
+_CACHE_DIR = get_log_dir()
 _START_APPS_CACHE = os.path.abspath(os.path.join(_CACHE_DIR, "start_apps_cache.json"))
 _CACHE_TTL = 3600 * 6  # 6 hours
 

@@ -11,11 +11,12 @@ import copy
 import json
 import os
 from jarvis.logger import setup_logger
+from jarvis.paths import get_data_dir
 
 logger = setup_logger("jarvis.privacy")
 
-# Privacy config lives next to config.json in the project root
-PRIVACY_PATH = os.path.join(os.path.dirname(__file__), "..", "privacy.json")
+# Privacy config lives in persistent data directory
+PRIVACY_PATH = os.path.join(get_data_dir(), "privacy.json")
 
 # Default privacy settings
 DEFAULT_SETTINGS = {

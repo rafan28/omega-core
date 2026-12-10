@@ -45,7 +45,7 @@ export async function warmBackend(): Promise<void> {
     }).catch(() => {});
     fetch(`${BASE}/omega/search?q=a&cat=all`, {
       headers: headers(),
-      signal: AbortSignal.timeout(2000),
+      signal: AbortSignal.timeout(8000),
     }).catch(() => {});
   } catch {
     /* ignore background warming errors */
@@ -66,7 +66,7 @@ export async function routeQuery(text: string, signal?: AbortSignal): Promise<st
 export async function search(q: string, cat = "all", signal?: AbortSignal): Promise<SearchItem[]> {
   const r = await fetch(
     `${BASE}/omega/search?q=${encodeURIComponent(q)}&cat=${encodeURIComponent(cat)}`,
-    { headers: headers(), signal: signal ?? AbortSignal.timeout(5000) },
+    { headers: headers(), signal: signal ?? AbortSignal.timeout(10000) },
   );
   const data = await handle<{ results: SearchItem[] }>(r);
   return data.results;
@@ -200,7 +200,7 @@ export interface DocumentStreamEvent {
 
 export async function streamDocumentAnalysis(
   path: string,
-  action: "summarize" | "explain" | "ask",
+  action: "analyze" | "summarize" | "explain" | "ask",
   query: string,
   onStatus: (stage: string, label: string) => void,
   onToken: (t: string) => void,
@@ -283,6 +283,13 @@ export async function fetchRecentDocuments(): Promise<Array<{ path: string; name
 
 // ─── Workspace API ───────────────────────────────────────────────
 
+export interface BrowserTabItem {
+  index: number;
+  title: string;
+  url?: string | null;
+  active?: boolean;
+}
+
 export interface WorkspaceAppItem {
   id?: number;
   app_name: string;
@@ -295,6 +302,9 @@ export interface WorkspaceAppItem {
   rect?: [number, number, number, number] | null;
   monitor?: string;
   is_restorable?: boolean;
+  browser?: string;
+  tabs?: BrowserTabItem[];
+  active_tab_index?: number;
 }
 
 export interface WorkspaceSummary {
@@ -334,6 +344,9 @@ export interface DesktopWindowItem {
   monitor_rect?: any;
   is_restorable?: boolean;
   unreliable_reason?: string | null;
+  browser?: string;
+  tabs?: BrowserTabItem[];
+  active_tab_index?: number;
 }
 
 export async function listWorkspacesApi(): Promise<{ workspaces: WorkspaceSummary[]; total: number }> {
@@ -435,4 +448,28 @@ export async function restoreWorkspaceApi(name: string): Promise<any> {
     signal: AbortSignal.timeout(20000),
   });
   return handle(r);
+}
+
+export interface OllamaStatus {
+  status: "ready" | "not_installed" | "not_running" | "model_missing";
+  installed: boolean;
+  running: boolean;
+  model: string;
+  model_available: boolean;
+  available_models: string[];
+  message: string;
+  instructions: string;
+}
+
+export async function fetchOllamaStatus(): Promise<OllamaStatus | null> {
+  try {
+    const r = await fetch(`${BASE}/omega/ai/status`, {
+      headers: headers(),
+      signal: AbortSignal.timeout(2000),
+    });
+    if (!r.ok) return null;
+    return (await r.json()) as OllamaStatus;
+  } catch {
+    return null;
+  }
 }

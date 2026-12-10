@@ -33,12 +33,21 @@ use state_machine::{
 };
 use url_encoder::resolve_navigation_url;
 
+const OVERLAY_WIDTH: f64 = 676.0;
+const OVERLAY_IDLE_HEIGHT: f64 = 124.0;
+const OVERLAY_AI_HEIGHT: f64 = 600.0;
+
 pub struct ShellAppState {
     pub state_machine: Mutex<PressStateMachine>,
     pub config: Mutex<AppConfig>,
     pub launcher_shortcut: Mutex<Option<Shortcut>>,
     pub web_shortcut: Mutex<Option<Shortcut>>,
     pub last_show_time: Mutex<Instant>,
+    pub backend_child: Mutex<Option<std::process::Child>>,
+    pub backend_job_handle: Mutex<Option<isize>>,
+    pub backend_error: Mutex<Option<String>>,
+    pub initial_shown: Mutex<bool>,
+    pub modal_dialog_open: Mutex<bool>,
 }
 
 #[derive(serde::Serialize)]
@@ -106,9 +115,10 @@ fn set_hotkey(
 #[tauri::command]
 fn hide_overlay(app: AppHandle, state: State<'_, ShellAppState>) {
     let t0 = Instant::now();
+    *state.modal_dialog_open.lock().unwrap() = false;
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.hide();
-        let _ = win.set_size(LogicalSize::new(620.0, 88.0));
+        let _ = win.set_size(LogicalSize::new(OVERLAY_WIDTH, OVERLAY_IDLE_HEIGHT));
         let mut sm = state.state_machine.lock().unwrap();
         sm.set_hidden();
         let _ = app.emit("mode-changed", "hidden");
@@ -116,13 +126,36 @@ fn hide_overlay(app: AppHandle, state: State<'_, ShellAppState>) {
     println!("[PERF] hide_overlay completed in {:?}µs", t0.elapsed().as_micros());
 }
 
+/// Guard overlay focus-loss hiding while a native modal confirmation dialog is displayed.
+#[tauri::command]
+fn set_modal_dialog_open(app: AppHandle, state: State<'_, ShellAppState>, open: bool) {
+    *state.modal_dialog_open.lock().unwrap() = open;
+    if !open {
+        *state.last_show_time.lock().unwrap() = Instant::now();
+        let is_visible = state.state_machine.lock().unwrap().is_visible();
+        if is_visible {
+            if let Some(win) = app.get_webview_window("main") {
+                apply_native_transparency_flags(&win, false);
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+        }
+    }
+}
+
 /// Dynamically resize the overlay window height as content expands or contracts
 #[tauri::command]
 fn set_overlay_height(app: AppHandle, height: f64) {
     if let Some(win) = app.get_webview_window("main") {
-        let w = 620.0f64;
-        let clamped_h = height.max(80.0).min(640.0);
-        let _ = win.set_size(LogicalSize::new(w, clamped_h));
+        let clamped_h = height.max(OVERLAY_IDLE_HEIGHT).min(680.0);
+        if let (Ok(phys), Ok(scale)) = (win.inner_size(), win.scale_factor()) {
+            let cur_w = phys.width as f64 / scale;
+            let cur_h = phys.height as f64 / scale;
+            if (cur_w - OVERLAY_WIDTH).abs() < 1.5 && (cur_h - clamped_h).abs() < 1.5 {
+                return;
+            }
+        }
+        let _ = win.set_size(LogicalSize::new(OVERLAY_WIDTH, clamped_h));
     }
 }
 
@@ -485,8 +518,26 @@ fn open_local_item(
 
 /// Signal from frontend that it has mounted and rendered.
 #[tauri::command]
-fn app_ready() {
+fn app_ready(app: AppHandle, state: State<'_, ShellAppState>) {
     println!("[BOOT] Frontend reported ready");
+    let mut shown = state.initial_shown.lock().unwrap();
+    if !*shown {
+        *shown = true;
+        drop(shown);
+        // Show the floating search pill when launched from Start Menu / Desktop
+        // unless started explicitly with --hidden.
+        let start_hidden = std::env::args().any(|a| a == "--hidden" || a == "--minimized");
+        if !start_hidden {
+            state.state_machine.lock().unwrap().set_mode(ShellMode::Launcher);
+            show_overlay_window(&app, &state, "launcher", OVERLAY_IDLE_HEIGHT);
+        }
+    }
+}
+
+/// Return any backend startup or port-conflict error message for the frontend UI.
+#[tauri::command]
+fn get_backend_status(state: State<'_, ShellAppState>) -> Option<String> {
+    state.backend_error.lock().unwrap().clone()
 }
 
 /// Global mouse cursor helper on Windows to accurately detect active monitor
@@ -551,24 +602,154 @@ fn position_window_on_active_monitor(win: &WebviewWindow, w: f64, h: f64) {
 
         // Horizontally centered on the active monitor
         let x = mon_x + (mon_w - w) / 2.0;
-        // Near top edge of screen: 60 logical pixels below top edge (in 40-80px range)
-        let y = mon_y + 60.0;
+        // Near top edge of screen: 48 logical pixels + 12px inner stage padding = 60px top pill edge
+        let y = mon_y + 48.0;
 
         let _ = win.set_position(LogicalPosition::new(x, y));
         let _ = win.set_size(LogicalSize::new(w, h));
     }
 }
 
+#[cfg(windows)]
+fn apply_native_transparency_flags(win: &WebviewWindow, full_dwm_init: bool) {
+    if let Ok(hwnd_val) = win.hwnd() {
+        let hwnd = hwnd_val.0 as isize;
+        unsafe {
+            #[repr(C)]
+            struct MARGINS {
+                cx_left_width: i32,
+                cx_right_width: i32,
+                cy_top_height: i32,
+                cy_bottom_height: i32,
+            }
+            extern "system" {
+                fn DwmSetWindowAttribute(
+                    hwnd: isize,
+                    dw_attribute: u32,
+                    pv_attribute: *const std::ffi::c_void,
+                    cb_attribute: u32,
+                ) -> i32;
+                fn DwmExtendFrameIntoClientArea(hwnd: isize, p_mar_inset: *const MARGINS) -> i32;
+                fn GetWindowLongW(hwnd: isize, n_index: i32) -> i32;
+                fn SetWindowLongW(hwnd: isize, n_index: i32, dw_new_long: i32) -> i32;
+                fn SetWindowPos(
+                    hwnd: isize,
+                    hwnd_insert_after: isize,
+                    x: i32,
+                    y: i32,
+                    cx: i32,
+                    cy: i32,
+                    u_flags: u32,
+                ) -> i32;
+            }
+
+            const GWL_STYLE: i32 = -16;
+            const GWL_EXSTYLE: i32 = -20;
+            const WS_CAPTION: i32 = 0x00C00000;
+            const WS_THICKFRAME: i32 = 0x00040000;
+            const WS_MINIMIZEBOX: i32 = 0x00020000;
+            const WS_MAXIMIZEBOX: i32 = 0x00010000;
+            const WS_SYSMENU: i32 = 0x00080000;
+            const WS_POPUP: i32 = 0x80000000u32 as i32;
+            const WS_EX_WINDOWEDGE: i32 = 0x00000100;
+            const WS_EX_CLIENTEDGE: i32 = 0x00000200;
+            const WS_EX_DLGMODALFRAME: i32 = 0x00000001;
+            const WS_EX_TOOLWINDOW: i32 = 0x00000080;
+            const WS_EX_APPWINDOW: i32 = 0x00040000;
+
+            const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+            const DWMWA_BORDER_COLOR: u32 = 34;
+            const DWMWA_CAPTION_COLOR: u32 = 35;
+            const DWMWCP_DONOTROUND: u32 = 1;
+            const DWMWA_COLOR_NONE: u32 = 0xFFFFFFFE;
+
+            const SWP_NOSIZE: u32 = 0x0001;
+            const SWP_NOMOVE: u32 = 0x0002;
+            const SWP_NOZORDER: u32 = 0x0004;
+            const SWP_NOACTIVATE: u32 = 0x0010;
+            const SWP_FRAMECHANGED: u32 = 0x0020;
+
+            let style = GetWindowLongW(hwnd, GWL_STYLE);
+            let new_style = (style & !(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU)) | WS_POPUP;
+            if new_style != style {
+                SetWindowLongW(hwnd, GWL_STYLE, new_style);
+            }
+
+            let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+            let new_ex_style = (ex_style & !(WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_DLGMODALFRAME | WS_EX_APPWINDOW)) | WS_EX_TOOLWINDOW;
+            if new_ex_style != ex_style {
+                SetWindowLongW(hwnd, GWL_EXSTYLE, new_ex_style);
+            }
+
+            if full_dwm_init {
+                let corner_pref: u32 = DWMWCP_DONOTROUND;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    &corner_pref as *const u32 as *const std::ffi::c_void,
+                    std::mem::size_of::<u32>() as u32,
+                );
+                let no_color: u32 = DWMWA_COLOR_NONE;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_BORDER_COLOR,
+                    &no_color as *const u32 as *const std::ffi::c_void,
+                    std::mem::size_of::<u32>() as u32,
+                );
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_CAPTION_COLOR,
+                    &no_color as *const u32 as *const std::ffi::c_void,
+                    std::mem::size_of::<u32>() as u32,
+                );
+                let margins = MARGINS {
+                    cx_left_width: -1,
+                    cx_right_width: -1,
+                    cy_top_height: -1,
+                    cy_bottom_height: -1,
+                };
+                let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+            }
+
+            let _ = SetWindowPos(
+                hwnd,
+                0,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn apply_native_transparency_flags(_win: &WebviewWindow, _full_dwm_init: bool) {}
+
+fn show_overlay_window(app: &AppHandle, state: &ShellAppState, mode: &str, height: f64) {
+    if let Some(win) = app.get_webview_window("main") {
+        *state.modal_dialog_open.lock().unwrap() = false;
+        *state.last_show_time.lock().unwrap() = Instant::now();
+        position_window_on_active_monitor(&win, OVERLAY_WIDTH, height);
+        let _ = win.show();
+        apply_native_transparency_flags(&win, false);
+        let _ = win.set_focus();
+        let _ = app.emit("mode-changed", mode);
+    }
+}
+
 fn create_overlay_window(app: &AppHandle) -> tauri::Result<()> {
-    // Window is created once at startup with compact launcher size (620x88),
+    // Window is created once at startup with compact launcher size (676x124),
     // transparent and HIDDEN initially so there is zero startup flicker.
     // Frameless, always on top, skip taskbar, anchored at TOP-CENTRE of active monitor.
     let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
         .title("Omega")
-        .inner_size(620.0, 88.0)
+        .inner_size(OVERLAY_WIDTH, OVERLAY_IDLE_HEIGHT)
         .resizable(false)
         .decorations(false)
         .transparent(true)
+        .background_color(tauri::window::Color(0, 0, 0, 0))
         .always_on_top(true)
         .skip_taskbar(true)
         .shadow(false)
@@ -576,23 +757,215 @@ fn create_overlay_window(app: &AppHandle) -> tauri::Result<()> {
         .visible(false)
         .build()?;
 
-    position_window_on_active_monitor(&win, 620.0, 88.0);
+    apply_native_transparency_flags(&win, true);
+    position_window_on_active_monitor(&win, OVERLAY_WIDTH, OVERLAY_IDLE_HEIGHT);
     Ok(())
 }
 
-fn ensure_backend_running() {
+#[derive(PartialEq)]
+enum PortProbe {
+    OmegaHealthy,
+    PortConflict,
+    Offline,
+}
+
+fn probe_backend_port() -> PortProbe {
+    use std::io::{Read, Write};
     use std::net::TcpStream;
     use std::time::Duration;
 
-    if TcpStream::connect_timeout(
-        &"127.0.0.1:8000".parse().unwrap(),
-        Duration::from_millis(250),
-    ).is_ok() {
-        println!("[BACKEND] 127.0.0.1:8000 is active and responding.");
-        return;
+    let addr = "127.0.0.1:8000".parse().unwrap();
+    let mut stream = match TcpStream::connect_timeout(&addr, Duration::from_millis(300)) {
+        Ok(s) => s,
+        Err(_) => return PortProbe::Offline,
+    };
+
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    if stream
+        .write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1:8000\r\nConnection: close\r\n\r\n")
+        .is_err()
+    {
+        return PortProbe::PortConflict;
     }
 
-    println!("[BACKEND] Localhost:8000 is offline. Auto-spawning Python backend...");
+    let mut buf = [0u8; 1024];
+    if let Ok(n) = stream.read(&mut buf) {
+        let resp = String::from_utf8_lossy(&buf[..n]);
+        if resp.contains("200 OK") && (resp.contains("components") || resp.contains("healthy") || resp.contains("degraded")) {
+            return PortProbe::OmegaHealthy;
+        }
+    }
+    PortProbe::PortConflict
+}
+
+fn get_persistent_data_dirs() -> (std::path::PathBuf, std::path::PathBuf) {
+    let appdata = std::env::var("APPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let data_dir = appdata.join("Omega");
+    // Store logs inside %APPDATA%\Omega\logs so they remain completely separate
+    // from the %LOCALAPPDATA%\Omega binary installation directory.
+    let log_dir = data_dir.join("logs");
+    let _ = std::fs::create_dir_all(&data_dir);
+    let _ = std::fs::create_dir_all(&log_dir);
+    (data_dir, log_dir)
+}
+
+#[cfg(windows)]
+fn attach_child_to_kill_on_close_job(child: &std::process::Child) -> Option<isize> {
+    use std::os::windows::io::AsRawHandle;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct IoCounters {
+        read_op: u64,
+        write_op: u64,
+        other_op: u64,
+        read_tx: u64,
+        write_tx: u64,
+        other_tx: u64,
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobObjectBasicLimitInfo {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobObjectExtendedLimitInfo {
+        basic_limit_information: JobObjectBasicLimitInfo,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    extern "system" {
+        fn CreateJobObjectW(lp_job_attributes: *const std::ffi::c_void, lp_name: *const u16) -> isize;
+        fn SetInformationJobObject(
+            h_job: isize,
+            job_object_info_class: u32,
+            lp_job_object_info: *const std::ffi::c_void,
+            cb_job_object_info_length: u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(h_job: isize, h_process: isize) -> i32;
+        fn CloseHandle(h_object: isize) -> i32;
+    }
+
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: u32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
+    const JOB_OBJECT_LIMIT_BREAKAWAY_OK: u32 = 0x0800;
+
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job == 0 {
+            return None;
+        }
+        let mut info = JobObjectExtendedLimitInfo::default();
+        info.basic_limit_information.limit_flags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        if SetInformationJobObject(
+            job,
+            JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+            &info as *const JobObjectExtendedLimitInfo as *const std::ffi::c_void,
+            std::mem::size_of::<JobObjectExtendedLimitInfo>() as u32,
+        ) == 0
+        {
+            CloseHandle(job);
+            return None;
+        }
+        let proc_handle = child.as_raw_handle() as isize;
+        if AssignProcessToJobObject(job, proc_handle) == 0 {
+            CloseHandle(job);
+            return None;
+        }
+        Some(job)
+    }
+}
+
+#[cfg(not(windows))]
+fn attach_child_to_kill_on_close_job(_child: &std::process::Child) -> Option<isize> {
+    None
+}
+
+fn ensure_backend_running(app: &AppHandle) {
+    let state = app.state::<ShellAppState>();
+    match probe_backend_port() {
+        PortProbe::OmegaHealthy => {
+            println!("[BACKEND] Omega backend on 127.0.0.1:8000 is active and healthy.");
+            return;
+        }
+        PortProbe::PortConflict => {
+            let msg = "Port 8000 is already in use by another application. Omega local search and AI features cannot start until port 8000 is freed.".to_string();
+            eprintln!("[BACKEND ERROR] {}", msg);
+            *state.backend_error.lock().unwrap() = Some(msg);
+            return;
+        }
+        PortProbe::Offline => {}
+    }
+
+    let (data_dir, log_dir) = get_persistent_data_dirs();
+
+    // 1. Prefer packaged standalone omega-backend.exe (no Python installation required)
+    let mut exe_candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(res_dir) = app.path().resource_dir() {
+        exe_candidates.push(res_dir.join("resources").join("backend").join("omega-backend.exe"));
+        exe_candidates.push(res_dir.join("backend").join("omega-backend.exe"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            exe_candidates.push(dir.join("resources").join("backend").join("omega-backend.exe"));
+            exe_candidates.push(dir.join("backend").join("omega-backend.exe"));
+        }
+    }
+
+    for backend_exe in &exe_candidates {
+        if backend_exe.exists() {
+            println!("[BACKEND] Spawning packaged backend: {}", backend_exe.display());
+            let mut cmd = std::process::Command::new(backend_exe);
+            if let Some(parent) = backend_exe.parent() {
+                cmd.current_dir(parent);
+            }
+            cmd.env("OMEGA_DATA_DIR", &data_dir);
+            cmd.env("OMEGA_LOG_DIR", &log_dir);
+            cmd.env("HF_HUB_OFFLINE", "1");
+            cmd.env("TRANSFORMERS_OFFLINE", "1");
+
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x08000000;
+                cmd.creation_flags(CREATE_NO_WINDOW);
+            }
+
+            match cmd.spawn() {
+                Ok(child) => {
+                    println!("[BACKEND] Packaged backend started (pid: {})", child.id());
+                    *state.backend_job_handle.lock().unwrap() = attach_child_to_kill_on_close_job(&child);
+                    *state.backend_child.lock().unwrap() = Some(child);
+                }
+                Err(e) => {
+                    let msg = format!("Failed to start Omega backend service: {}", e);
+                    eprintln!("[BACKEND ERROR] {}", msg);
+                    *state.backend_error.lock().unwrap() = Some(msg);
+                }
+            }
+            return;
+        }
+    }
+
+    // 2. Development fallback: run_api.py from repo venv
+    println!("[BACKEND] Packaged backend not found; searching dev workspace for run_api.py...");
     let cur = std::env::current_dir().unwrap_or_default();
     let exe = std::env::current_exe().unwrap_or_default();
     let candidates = [
@@ -601,7 +974,6 @@ fn ensure_backend_running() {
         exe.parent().and_then(|p| p.parent()).unwrap_or(&cur).to_path_buf(),
         exe.parent().and_then(|p| p.parent()).and_then(|p| p.parent()).unwrap_or(&cur).to_path_buf(),
         exe.parent().and_then(|p| p.parent()).and_then(|p| p.parent()).and_then(|p| p.parent()).unwrap_or(&cur).to_path_buf(),
-        std::path::PathBuf::from(r"./"),
     ];
 
     for root in &candidates {
@@ -623,14 +995,42 @@ fn ensure_backend_running() {
 
             match cmd.spawn() {
                 Ok(child) => {
-                    println!("[BACKEND] Spawned Python backend (pid: {}) from {}", child.id(), root.display());
+                    println!("[BACKEND] Spawned Python dev backend (pid: {}) from {}", child.id(), root.display());
+                    *state.backend_job_handle.lock().unwrap() = attach_child_to_kill_on_close_job(&child);
+                    *state.backend_child.lock().unwrap() = Some(child);
                 }
                 Err(e) => {
-                    eprintln!("[BACKEND] Failed to spawn Python backend: {}", e);
+                    let msg = format!("Failed to start Python backend: {}", e);
+                    eprintln!("[BACKEND ERROR] {}", msg);
+                    *state.backend_error.lock().unwrap() = Some(msg);
                 }
             }
-            break;
+            return;
         }
+    }
+
+    let msg = "Omega backend executable was not found in the installation directory.".to_string();
+    eprintln!("[BACKEND ERROR] {}", msg);
+    *state.backend_error.lock().unwrap() = Some(msg);
+}
+
+fn shutdown_backend(app: &AppHandle) {
+    let state = app.state::<ShellAppState>();
+    let mut child_guard = state.backend_child.lock().unwrap();
+    if let Some(mut child) = child_guard.take() {
+        let pid = child.id();
+        println!("[BACKEND] Stopping managed backend process (pid: {})...", pid);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            let _ = std::process::Command::new("taskkill")
+                .args(&["/F", "/T", "/PID", &pid.to_string()])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+        }
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
@@ -645,12 +1045,12 @@ fn kill_orphan_instances() {
             .args(&["/F", "/FI", "IMAGENAME eq omega.exe", "/FI", &format!("PID ne {}", my_pid)])
             .creation_flags(CREATE_NO_WINDOW)
             .output();
-        std::thread::sleep(std::time::Duration::from_millis(150));
+        std::thread::sleep(std::time::Duration::from_millis(120));
     }
 }
 
 fn main() {
-    #[cfg(windows)]
+    #[cfg(all(windows, debug_assertions))]
     std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--remote-debugging-port=9225");
 
     kill_orphan_instances();
@@ -662,21 +1062,29 @@ fn main() {
         launcher_shortcut: Mutex::new(None),
         web_shortcut: Mutex::new(None),
         last_show_time: Mutex::new(Instant::now()),
+        backend_child: Mutex::new(None),
+        backend_job_handle: Mutex::new(None),
+        backend_error: Mutex::new(None),
+        initial_shown: Mutex::new(false),
+        modal_dialog_open: Mutex::new(false),
     };
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_dialog::init())
         .manage(app_state)
         .invoke_handler(tauri::generate_handler![
             get_api_key,
             get_hotkey_config,
             set_hotkey,
             hide_overlay,
+            set_modal_dialog_open,
             set_overlay_height,
             set_shell_mode,
             open_search_query,
             open_local_item,
-            app_ready
+            app_ready,
+            get_backend_status
         ])
         .plugin(
             ShortcutBuilder::new()
@@ -725,42 +1133,24 @@ fn main() {
                     match action {
                         StateAction::ShowLauncher => {
                             let t0 = Instant::now();
-                            if let Some(win) = app.get_webview_window("main") {
-                                *state.last_show_time.lock().unwrap() = Instant::now();
-                                position_window_on_active_monitor(&win, 620.0, 88.0);
-                                let _ = win.show();
-                                let _ = win.set_focus();
-                                let _ = app.emit("mode-changed", "launcher");
-                                println!("[PERF] hotkey -> Quick Launcher visible at top-centre in {:?}ms", t0.elapsed().as_millis());
-                            }
+                            show_overlay_window(app, &state, "launcher", OVERLAY_IDLE_HEIGHT);
+                            println!("[PERF] hotkey -> Quick Launcher visible at top-centre in {:?}ms", t0.elapsed().as_millis());
                         }
                         StateAction::ShowWebSearch => {
                             let t0 = Instant::now();
-                            if let Some(win) = app.get_webview_window("main") {
-                                *state.last_show_time.lock().unwrap() = Instant::now();
-                                position_window_on_active_monitor(&win, 620.0, 88.0);
-                                let _ = win.show();
-                                let _ = win.set_focus();
-                                let _ = app.emit("mode-changed", "web");
-                                println!("[PERF] hotkey -> Web Search visible at top-centre in {:?}ms", t0.elapsed().as_millis());
-                            }
+                            show_overlay_window(app, &state, "web", OVERLAY_IDLE_HEIGHT);
+                            println!("[PERF] hotkey -> Web Search visible at top-centre in {:?}ms", t0.elapsed().as_millis());
                         }
                         StateAction::ShowAi => {
                             let t0 = Instant::now();
-                            if let Some(win) = app.get_webview_window("main") {
-                                *state.last_show_time.lock().unwrap() = Instant::now();
-                                position_window_on_active_monitor(&win, 620.0, 560.0);
-                                let _ = win.show();
-                                let _ = win.set_focus();
-                                let _ = app.emit("mode-changed", "ai");
-                                println!("[PERF] AI mode visible at top-centre in {:?}ms", t0.elapsed().as_millis());
-                            }
+                            show_overlay_window(app, &state, "ai", OVERLAY_AI_HEIGHT);
+                            println!("[PERF] AI mode visible at top-centre in {:?}ms", t0.elapsed().as_millis());
                         }
                         StateAction::HideWindow => {
                             let t0 = Instant::now();
                             if let Some(win) = app.get_webview_window("main") {
                                 let _ = win.hide();
-                                let _ = win.set_size(LogicalSize::new(620.0, 88.0));
+                                let _ = win.set_size(LogicalSize::new(OVERLAY_WIDTH, OVERLAY_IDLE_HEIGHT));
                                 let _ = app.emit("mode-changed", "hidden");
                                 println!("[PERF] hotkey toggle -> Window hidden in {:?}µs", t0.elapsed().as_micros());
                             }
@@ -775,7 +1165,7 @@ fn main() {
             let state = handle.state::<ShellAppState>();
             let cfg = state.config.lock().unwrap().clone();
 
-            ensure_backend_running();
+            ensure_backend_running(handle);
 
             create_overlay_window(handle)?;
 
@@ -861,14 +1251,8 @@ fn main() {
                             if is_visible {
                                 hide_overlay(h2.clone(), state);
                             } else {
-                                if let Some(win) = h2.get_webview_window("main") {
-                                    *state.last_show_time.lock().unwrap() = Instant::now();
-                                    state.state_machine.lock().unwrap().set_mode(ShellMode::Launcher);
-                                    position_window_on_active_monitor(&win, 620.0, 88.0);
-                                    let _ = win.show();
-                                    let _ = win.set_focus();
-                                    let _ = h2.emit("mode-changed", "launcher");
-                                }
+                                state.state_machine.lock().unwrap().set_mode(ShellMode::Launcher);
+                                show_overlay_window(&h2, &state, "launcher", OVERLAY_IDLE_HEIGHT);
                             }
                         }
                     }
@@ -878,20 +1262,29 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Focus handling: ignore spurious blur events within 150ms of show
+            // Focus handling: ignore spurious blur events within 150ms of show or while a native dialog is open
             if let WindowEvent::Focused(false) = event {
                 let app = window.app_handle();
                 let state = app.state::<ShellAppState>();
+                if *state.modal_dialog_open.lock().unwrap() {
+                    return;
+                }
                 let elapsed = state.last_show_time.lock().unwrap().elapsed();
                 if elapsed.as_millis() > 150 {
                     let mut sm = state.state_machine.lock().unwrap();
                     sm.set_hidden();
                     let _ = window.hide();
-                    let _ = window.set_size(LogicalSize::new(620.0, 88.0));
+                    let _ = window.set_size(LogicalSize::new(OVERLAY_WIDTH, OVERLAY_IDLE_HEIGHT));
                     let _ = window.emit("mode-changed", "hidden");
                 }
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Omega shell");
+        .build(tauri::generate_context!())
+        .expect("error while building Omega shell");
+
+    app.run(|app_handle, event| {
+        if matches!(event, tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit) {
+            shutdown_backend(app_handle);
+        }
+    });
 }

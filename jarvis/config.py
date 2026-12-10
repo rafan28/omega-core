@@ -9,13 +9,15 @@ A .env file in the project root is loaded automatically via python-dotenv.
 import json
 import os
 from dotenv import load_dotenv
+from jarvis.paths import get_app_root, get_data_dir, resolve_user_config_path
 
-# Load .env file from project root
-_ENV_PATH = os.path.join(os.path.dirname(__file__), "..", ".env")
-load_dotenv(_ENV_PATH)
+# Load .env file from user data dir or app root
+_DATA_ENV = os.path.join(get_data_dir(), ".env")
+_ROOT_ENV = os.path.join(get_app_root(), ".env")
+load_dotenv(_DATA_ENV if os.path.exists(_DATA_ENV) else _ROOT_ENV)
 
-# Always load config relative to this file's location
-CONFIG_PATH = os.path.join(os.path.dirname(__file__), "..", "config.json")
+# Persistent config path (AppData in installed builds, repo root in dev)
+CONFIG_PATH = resolve_user_config_path()
 
 # Keys that should be treated as integers when read from env vars
 _INT_KEYS = {
@@ -30,8 +32,9 @@ _BOOL_KEYS = {"auto_cleanup"}
 
 
 def load_config():
-    """Load Jarvis configuration from config.json."""
-    with open(CONFIG_PATH, "r") as f:
+    """Load Jarvis configuration from persistent config.json."""
+    path = resolve_user_config_path()
+    with open(path, "r", encoding="utf-8") as f:
         return json.load(f)
 
 

@@ -2,10 +2,11 @@ import sqlite3
 import os
 from datetime import datetime
 from jarvis.config import get
+from jarvis.paths import get_data_dir
 import json
 
-# Database lives next to config.json in the project root
-DB_PATH = os.path.join(os.path.dirname(__file__), "..", "jarvis_memory.db")
+# Persistent database path (AppData in installed builds, project root in dev)
+DB_PATH = os.path.join(get_data_dir(), "jarvis_memory.db")
 
 class Memory:
     def __init__(self, db_path=None):

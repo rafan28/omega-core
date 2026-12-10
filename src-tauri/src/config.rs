@@ -67,21 +67,43 @@ impl Default for AppConfig {
     }
 }
 
-/// Returns the path to the user's persistent config file in %APPDATA%/omega-core/config.json
+/// Returns the path to the user's persistent config file in %APPDATA%/Omega/config.json
 pub fn get_user_config_path() -> PathBuf {
+    let base = std::env::var("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("."));
+    base.join("Omega").join("config.json")
+}
+
+/// Legacy user config path for seamless migration
+fn get_legacy_user_config_path() -> PathBuf {
     let base = std::env::var("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("."));
     base.join("omega-core").join("config.json")
 }
 
-/// Load configuration, checking user AppData first, then workspace config.json files.
+/// Load configuration, checking bundled/workspace defaults first, then user AppData overrides.
 pub fn load_config() -> AppConfig {
     let mut config = AppConfig::default();
+    if config.api_key.is_empty() {
+        config.api_key = "jarvis-dev-key-change-in-production".to_string();
+    }
 
-    // 1. Try reading workspace config.json first as baseline
-    for p in ["../../../config.json", "../../config.json", "../config.json", "config.json", r"./config.json"] {
-        if let Ok(txt) = std::fs::read_to_string(p) {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("config.json"));
+            candidates.push(dir.join("resources").join("config.json"));
+        }
+    }
+    for p in ["../../../config.json", "../../config.json", "../config.json", "config.json"] {
+        candidates.push(PathBuf::from(p));
+    }
+
+    // 1. Try reading bundled or workspace config.json first as baseline
+    for p in candidates {
+        if let Ok(txt) = std::fs::read_to_string(&p) {
             if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&txt) {
                 if let Some(k) = parsed.get("api_key").and_then(|x| x.as_str()) {
                     config.api_key = k.to_string();
@@ -106,9 +128,11 @@ pub fn load_config() -> AppConfig {
         }
     }
 
-    // 2. Check user AppData overrides (survives updates)
+    // 2. Check user AppData overrides (survives updates; also check legacy omega-core path)
     let user_path = get_user_config_path();
-    if let Ok(txt) = std::fs::read_to_string(&user_path) {
+    let legacy_path = get_legacy_user_config_path();
+    let effective_user_path = if user_path.exists() { user_path } else { legacy_path };
+    if let Ok(txt) = std::fs::read_to_string(&effective_user_path) {
         if let Ok(user_cfg) = serde_json::from_str::<AppConfig>(&txt) {
             if !user_cfg.hotkey.is_empty() {
                 config.hotkey = user_cfg.hotkey;

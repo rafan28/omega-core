@@ -17,5 +17,10 @@ workspaces.json
 node_modules/
 src-tauri/target/
 src-tauri/gen/
+src-tauri/resources/backend/
+dist_backend/
+build_pyinstaller/
+build_staging/
+omega-backend.spec
 dist/assets/
 logs/start_apps_cache.json
