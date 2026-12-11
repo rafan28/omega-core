@@ -124,4 +124,10 @@ def format_ollama_error(exc: Exception, model_override: str = "") -> str:
             f"Local AI model '{target_model}' is not downloaded in Ollama.\n"
             f"Run in PowerShell: ollama pull {target_model}"
         )
+    err_str = str(exc).lower()
+    if "timed out" in err_str or "timeout" in err_str:
+        return (
+            f"Local AI model '{target_model}' timed out before completing the response. "
+            "Try closing heavy apps or retrying the analysis."
+        )
     return f"Local AI ({target_model}) error: {exc}"

@@ -225,28 +225,39 @@ export async function streamDocumentAnalysis(
     buffer += decoder.decode(value, { stream: true });
     const lines = buffer.split("\n");
     buffer = lines.pop() ?? "";
-    for (const line of lines) {
-      if (!line.startsWith("data: ")) continue;
-      const raw = line.slice(6).trim();
+    for (const rawLine of lines) {
+      const line = rawLine.replace(/\r$/, "");
+      if (!line.startsWith("data:")) continue;
+      const raw = line.slice(5).trim();
       if (!raw) continue;
+
+      let ev: DocumentStreamEvent;
       try {
-        const ev: DocumentStreamEvent = JSON.parse(raw);
-        if (ev.type === "status" && ev.stage && ev.label) {
-          onStatus(ev.stage, ev.label);
-        } else if (ev.type === "token" && ev.token) {
-          full += ev.token;
-          onToken(ev.token);
-        } else if (ev.type === "done") {
-          return ev.full_text || full;
-        } else if (ev.type === "error") {
-          throw new Error(ev.error || "Document analysis failed");
+        ev = JSON.parse(raw);
+      } catch {
+        // Ignore malformed partial SSE keepalive lines cleanly
+        continue;
+      }
+
+      if (ev.type === "status" && ev.stage && ev.label) {
+        onStatus(ev.stage, ev.label);
+      } else if (ev.type === "token" && ev.token) {
+        full += ev.token;
+        onToken(ev.token);
+      } else if (ev.type === "done") {
+        const result = (ev.full_text || full).trim();
+        if (!result) {
+          throw new Error("Document analysis produced no output. Please check Ollama and retry.");
         }
-      } catch (parseErr) {
-        if (parseErr instanceof Error && parseErr.message.includes("Document analysis")) {
-          throw parseErr;
-        }
+        return ev.full_text || full;
+      } else if (ev.type === "error") {
+        throw new Error(ev.error || "Document analysis failed");
       }
     }
+  }
+
+  if (!full.trim()) {
+    throw new Error("Document analysis stream ended without output. Please verify Ollama is running and retry.");
   }
   return full;
 }

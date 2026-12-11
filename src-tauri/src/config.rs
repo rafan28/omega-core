@@ -32,6 +32,9 @@ pub struct AppConfig {
 
     #[serde(default)]
     pub api_key: String,
+
+    #[serde(default)]
+    pub auto_start: Option<bool>,
 }
 
 fn default_hotkey() -> String {
@@ -63,6 +66,7 @@ impl Default for AppConfig {
             hotkey_web_fallback: default_hotkey_web_fallback(),
             double_press_ms: default_double_press_ms(),
             api_key: String::new(),
+            auto_start: None,
         }
     }
 }
@@ -123,6 +127,9 @@ pub fn load_config() -> AppConfig {
                 if let Some(dp) = parsed.get("double_press_ms").and_then(|x| x.as_u64()) {
                     config.double_press_ms = dp;
                 }
+                if let Some(as_flag) = parsed.get("auto_start").and_then(|x| x.as_bool()) {
+                    config.auto_start = Some(as_flag);
+                }
                 break;
             }
         }
@@ -152,28 +159,62 @@ pub fn load_config() -> AppConfig {
             if !user_cfg.api_key.is_empty() {
                 config.api_key = user_cfg.api_key;
             }
+            if user_cfg.auto_start.is_some() {
+                config.auto_start = user_cfg.auto_start;
+            }
         }
     }
 
     config
 }
 
-/// Persist an updated hotkey string to the user's AppData configuration.
-pub fn persist_hotkey(hotkey: &str) -> Result<(), String> {
-    let mut config = load_config();
-    config.hotkey = hotkey.to_string();
-
+fn write_user_config(config: &AppConfig) -> Result<(), String> {
     let path = get_user_config_path();
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
 
-    let json = serde_json::to_string_pretty(&config)
+    // Preserve any backend/user keys (e.g. model, productivity_modes) already in config.json
+    let mut root = if let Ok(existing_txt) = std::fs::read_to_string(&path) {
+        serde_json::from_str::<serde_json::Value>(&existing_txt)
+            .ok()
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default()
+    } else {
+        serde_json::Map::new()
+    };
+
+    root.insert("hotkey".to_string(), serde_json::Value::String(config.hotkey.clone()));
+    root.insert("hotkey_fallback".to_string(), serde_json::Value::String(config.hotkey_fallback.clone()));
+    root.insert("hotkey_web".to_string(), serde_json::Value::String(config.hotkey_web.clone()));
+    root.insert("hotkey_web_fallback".to_string(), serde_json::Value::String(config.hotkey_web_fallback.clone()));
+    root.insert("double_press_ms".to_string(), serde_json::Value::from(config.double_press_ms));
+    root.insert("api_key".to_string(), serde_json::Value::String(config.api_key.clone()));
+    if let Some(flag) = config.auto_start {
+        root.insert("auto_start".to_string(), serde_json::Value::Bool(flag));
+    }
+
+    let json = serde_json::to_string_pretty(&serde_json::Value::Object(root))
         .map_err(|e| format!("Serialization error: {}", e))?;
     std::fs::write(&path, json)
         .map_err(|e| format!("Failed to write user config: {}", e))?;
 
     Ok(())
+}
+
+/// Persist an updated hotkey string to the user's AppData configuration.
+pub fn persist_hotkey(hotkey: &str) -> Result<(), String> {
+    let mut config = load_config();
+    config.hotkey = hotkey.to_string();
+    write_user_config(&config)
+}
+
+/// Persist the user's Windows login auto-start preference in AppData configuration.
+pub fn persist_autostart(enabled: bool) -> Result<AppConfig, String> {
+    let mut config = load_config();
+    config.auto_start = Some(enabled);
+    write_user_config(&config)?;
+    Ok(config)
 }
 
 #[cfg(test)]

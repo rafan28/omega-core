@@ -4,6 +4,7 @@ Document Extractor for Omega.
 Handles multi-format document reading and text extraction:
 - PDF (pypdf: page numbers, encryption check, scanned PDF detection)
 - DOCX (python-docx: headings, paragraphs, tables)
+- PPTX (stdlib zipfile + XML: slides, tables, speaker notes)
 - TXT, Markdown, code, and structured text files (multi-encoding)
 
 Local-only, privacy-preserving, memory-safe.
@@ -11,13 +12,15 @@ Local-only, privacy-preserving, memory-safe.
 
 import os
 import re
+import zipfile
+import xml.etree.ElementTree as ET
 from typing import Dict, List, Any, Optional
 from jarvis.logger import setup_logger
 
 logger = setup_logger("omega.document.extractor")
 
 SUPPORTED_EXTENSIONS = {
-    ".pdf", ".docx", ".txt", ".md", ".markdown",
+    ".pdf", ".docx", ".pptx", ".txt", ".md", ".markdown",
     ".py", ".js", ".ts", ".tsx", ".json", ".csv",
     ".html", ".htm", ".xml", ".yaml", ".yml", ".rs",
     ".cpp", ".c", ".h", ".java", ".go", ".sql", ".sh", ".bat", ".ps1"
@@ -69,7 +72,7 @@ class DocumentExtractor:
         ext = os.path.splitext(norm_path)[1].lower()
         if ext not in SUPPORTED_EXTENSIONS:
             raise DocumentExtractionError(
-                f"Unsupported file format '{ext}'. Supported formats: PDF, DOCX, TXT, Markdown, and source code files."
+                f"Unsupported file format '{ext}'. Supported formats: PDF, DOCX, PPTX, TXT, Markdown, and source code files."
             )
 
         try:
@@ -101,6 +104,8 @@ class DocumentExtractor:
             return cls._extract_pdf(norm_path, size_bytes, mtime)
         elif ext == ".docx":
             return cls._extract_docx(norm_path, size_bytes, mtime)
+        elif ext == ".pptx":
+            return cls._extract_pptx(norm_path, size_bytes, mtime)
         else:
             return cls._extract_text_file(norm_path, ext, size_bytes, mtime)
 
@@ -291,6 +296,112 @@ class DocumentExtractor:
             "is_scanned": False,
             "is_encrypted": False,
             "error": None if total_chars > 0 else "The DOCX document contains no readable text."
+        }
+
+    @classmethod
+    def _extract_pptx(cls, file_path: str, size_bytes: int, mtime: float) -> Dict[str, Any]:
+        """Extract text from PowerPoint PPTX slides and speaker notes using stdlib zipfile + XML."""
+        name = os.path.basename(file_path)
+
+        def _slide_num(zip_name: str, prefix: str) -> int:
+            m = re.search(rf"{prefix}(\d+)\.xml$", zip_name)
+            return int(m.group(1)) if m else 0
+
+        def _extract_xml_paragraphs(xml_bytes: bytes) -> List[str]:
+            root = ET.fromstring(xml_bytes)
+            paragraphs: List[str] = []
+            # DrawingML paragraphs <a:p> contain text runs <a:t>
+            for elem in root.iter():
+                if elem.tag.endswith("}p") or elem.tag == "p":
+                    runs = [
+                        t.text for t in elem.iter()
+                        if (t.tag.endswith("}t") or t.tag == "t") and t.text
+                    ]
+                    line = "".join(runs).strip()
+                    if line:
+                        paragraphs.append(line)
+            return paragraphs
+
+        try:
+            with zipfile.ZipFile(file_path, "r") as zf:
+                slide_entries = sorted(
+                    [n for n in zf.namelist() if re.match(r"^ppt/slides/slide\d+\.xml$", n)],
+                    key=lambda n: _slide_num(n, r"slide"),
+                )
+                notes_map = {
+                    _slide_num(n, r"notesSlide"): n
+                    for n in zf.namelist()
+                    if re.match(r"^ppt/notesSlides/notesSlide\d+\.xml$", n)
+                }
+
+                pages: List[Dict[str, Any]] = []
+                full_text_parts: List[str] = []
+                total_chars = 0
+
+                for idx, slide_name in enumerate(slide_entries):
+                    s_num = _slide_num(slide_name, r"slide") or (idx + 1)
+                    slide_lines = _extract_xml_paragraphs(zf.read(slide_name))
+
+                    notes_name = notes_map.get(s_num)
+                    if notes_name:
+                        try:
+                            note_lines = _extract_xml_paragraphs(zf.read(notes_name))
+                            # Skip pure slide-number tokens on notes pages if alone
+                            meaningful_notes = [ln for ln in note_lines if not ln.isdigit()]
+                            if meaningful_notes:
+                                slide_lines.append("[Speaker Notes] " + " ".join(meaningful_notes))
+                        except Exception:
+                            pass
+
+                    slide_text = "\n".join(slide_lines).strip()
+                    clean_slide = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", slide_text).strip()
+                    char_len = len(clean_slide)
+                    total_chars += char_len
+                    pages.append({
+                        "page": s_num,
+                        "section": f"Slide {s_num}",
+                        "text": clean_slide,
+                        "char_count": char_len,
+                    })
+                    if clean_slide:
+                        full_text_parts.append(f"--- [Slide {s_num}] ---\n{clean_slide}")
+
+        except zipfile.BadZipFile as e:
+            logger.error(f"Invalid PPTX archive '{file_path}': {e}")
+            raise DocumentExtractionError(
+                "Could not read PPTX: The presentation appears to be corrupted, invalid, or password-protected."
+            )
+        except Exception as e:
+            logger.error(f"Failed to read PPTX '{file_path}': {e}")
+            raise DocumentExtractionError(f"Could not read PPTX presentation ({e}).")
+
+        total_pages = len(pages)
+        full_text = "\n\n".join(full_text_parts).strip()
+        word_count = len(full_text.split()) if full_text else 0
+
+        error = None
+        is_scanned = False
+        if total_pages == 0 or total_chars == 0:
+            is_scanned = total_pages > 0
+            error = (
+                "This PowerPoint presentation contains no extractable text "
+                "(slides may consist only of embedded images, which require OCR)."
+            )
+
+        return {
+            "path": file_path,
+            "name": name,
+            "ext": ".pptx",
+            "size_bytes": size_bytes,
+            "mtime": mtime,
+            "pages": pages,
+            "total_pages": total_pages,
+            "full_text": full_text,
+            "char_count": total_chars,
+            "word_count": word_count,
+            "is_scanned": is_scanned,
+            "is_encrypted": False,
+            "error": error,
         }
 
     @classmethod

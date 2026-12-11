@@ -678,15 +678,43 @@ export function HandoffBeam({
     const intensityFactor = clamp01(bright / BRIGHT[0]);
     ctx.strokeStyle = `rgba(${coreR}, ${coreG}, ${coreB}, ${0.72 * glow * intensityFactor})`;
     ctx.stroke();
+
+    // Pause the rAF loop once static idle phase and color transitions have settled
+    const settled =
+      phaseNow === "idle" &&
+      !L.attract &&
+      Math.abs(e.w[0].x - 1) < 1e-3 &&
+      Math.abs(e.w[0].v) < 1e-3 &&
+      Math.abs(e.w[1].x) < 1e-3 &&
+      Math.abs(e.w[2].x) < 1e-3 &&
+      Math.abs(e.w[3].x) < 1e-3 &&
+      Math.abs(e.currCore[0] - targetColors.core[0]) < 0.25 &&
+      Math.abs(e.currCore[1] - targetColors.core[1]) < 0.25 &&
+      Math.abs(e.currCore[2] - targetColors.core[2]) < 0.25 &&
+      Math.abs(e.currEdge[0] - targetColors.edge[0]) < 0.25 &&
+      Math.abs(e.currEdge[1] - targetColors.edge[1]) < 0.25 &&
+      Math.abs(e.currEdge[2] - targetColors.edge[2]) < 0.25 &&
+      Math.abs(e.currHair[0] - targetColors.hair[0]) < 0.25 &&
+      Math.abs(e.currHair[1] - targetColors.hair[1]) < 0.25 &&
+      Math.abs(e.currHair[2] - targetColors.hair[2]) < 0.25;
+
+    if (settled) {
+      return false;
+    }
   };
 
-  useVisibleLoop(rootRef, frame, {
+  const { wake } = useVisibleLoop(rootRef, frame, {
     fpsCap: reduce ? 10 : 0,
   });
+
+  useEffect(() => {
+    wake();
+  }, [phase, attract, palette, tone, analyser, size.width, size.height, intensity, reduce, radius, wake]);
 
   const noteInput = () => {
     const e = getEngine();
     e.inputAt = e.now;
+    wake();
   };
 
   return (

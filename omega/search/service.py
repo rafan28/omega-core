@@ -92,7 +92,6 @@ class SearchService:
             self._fetch_workspaces()
             self._scan_recent_files()
             self._scan_desktop()
-            self._scan_user_directories()
         except Exception:
             pass
 
@@ -167,6 +166,9 @@ class SearchService:
             {"id": "cmd_settings", "title": "Open Settings", "type": "settings",
              "sub": "System Command", "command": "ms-settings:", "path": "",
              "keywords": ["settings", "control panel", "preferences"]},
+            {"id": "cmd_autostart", "title": "Start Omega when I sign in to Windows", "type": "settings",
+             "sub": "Startup Preference · Toggle automatic Windows login startup", "command": "__toggle_autostart__", "path": "",
+             "keywords": ["startup", "autostart", "auto start", "boot", "sign in", "login", "windows startup", "settings"]},
             {"id": "cmd_sound", "title": "Sound Settings", "type": "settings",
              "sub": "System Command", "command": "ms-settings:sound", "path": "",
              "keywords": ["sound", "volume", "audio", "mute"]},
@@ -435,12 +437,19 @@ class SearchService:
         self.desktop_items = out
 
     def _scan_user_directories(self):
-        """Index user Documents, Downloads, and current workspace folders/files."""
+        """Index user Documents, Downloads, and current workspace folders/files (when not inside install dir)."""
         dirs_to_scan = [
             os.path.normpath(os.path.expanduser("~/Documents")),
             os.path.normpath(os.path.expanduser("~/Downloads")),
-            os.path.normpath(os.getcwd()),
         ]
+        cwd = os.path.normpath(os.getcwd())
+        cwd_lower = cwd.lower()
+        if not (
+            cwd_lower.endswith("\\resources\\backend")
+            or "\\appdata\\local\\omega" in cwd_lower
+            or "\\program files\\omega" in cwd_lower
+        ):
+            dirs_to_scan.append(cwd)
         skip_names = {
             "node_modules", ".git", "__pycache__", "target", "venv", ".venv",
             "dist", ".gemini", "desktop.ini", "$recycle.bin", "appdata",

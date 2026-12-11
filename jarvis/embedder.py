@@ -1,8 +1,8 @@
 import numpy as np
 import os
 import json
+import threading
 import faiss
-from sentence_transformers import SentenceTransformer
 from jarvis.paths import get_data_dir, get_bundled_model_dir
 
 EMBEDDINGS_DIR = os.path.join(get_data_dir(), "embeddings")
@@ -10,10 +10,9 @@ DIMENSION = 384  # all-MiniLM-L6-v2 produces 384-dimensional vectors
 
 class Embedder:
     def __init__(self, model_name="all-MiniLM-L6-v2"):
-        print("[Embedder] Loading embedding model...")
-        bundled = get_bundled_model_dir(model_name)
-        model_source = bundled if bundled else model_name
-        self.model = SentenceTransformer(model_source)
+        self.model_name = model_name
+        self._model = None
+        self._model_lock = threading.Lock()
         self.embeddings_dir = EMBEDDINGS_DIR
         self._ensure_dir()
 
@@ -25,6 +24,19 @@ class Embedder:
         self.metadata = []
 
         self._load_index()
+
+    @property
+    def model(self):
+        """Lazy-load SentenceTransformer on first embedding operation to keep startup fast."""
+        if self._model is None:
+            with self._model_lock:
+                if self._model is None:
+                    print("[Embedder] Loading embedding model...")
+                    from sentence_transformers import SentenceTransformer
+                    bundled = get_bundled_model_dir(self.model_name)
+                    model_source = bundled if bundled else self.model_name
+                    self._model = SentenceTransformer(model_source)
+        return self._model
 
     def _ensure_dir(self):
         os.makedirs(self.embeddings_dir, exist_ok=True)

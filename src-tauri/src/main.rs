@@ -26,7 +26,7 @@ use tauri_plugin_global_shortcut::{
 };
 use tauri_plugin_shell::ShellExt;
 
-use config::{load_config, persist_hotkey, AppConfig};
+use config::{load_config, persist_autostart, persist_hotkey, AppConfig};
 use hotkey::register_hotkey;
 use state_machine::{
     KeyEvent, PressStateMachine, ShortcutTarget, ShellMode, StateAction,
@@ -48,6 +48,7 @@ pub struct ShellAppState {
     pub backend_error: Mutex<Option<String>>,
     pub initial_shown: Mutex<bool>,
     pub modal_dialog_open: Mutex<bool>,
+    pub autostart_menu_item: Mutex<Option<tauri::menu::CheckMenuItem<tauri::Wry>>>,
 }
 
 #[derive(serde::Serialize)]
@@ -1034,26 +1035,179 @@ fn shutdown_backend(app: &AppHandle) {
     }
 }
 
-fn kill_orphan_instances() {
+#[cfg(windows)]
+fn to_wide_null(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(windows)]
+const SINGLE_INSTANCE_MUTEX_NAME: &str = "Local\\OmegaDesktopShellSingleInstance";
+#[cfg(windows)]
+const SINGLE_INSTANCE_WAKE_EVENT: &str = "Local\\OmegaShowOverlayEvent";
+
+#[cfg(windows)]
+fn get_autostart_command_line() -> Result<String, String> {
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("Could not resolve current executable: {}", e))?;
+    let exe_str = exe.to_string_lossy().to_string();
+    let lower = exe_str.to_lowercase();
+    if cfg!(debug_assertions)
+        || lower.contains("\\target\\release\\")
+        || lower.contains("\\target\\debug\\")
+    {
+        return Err("Skipping Windows Run registration for development build.".to_string());
+    }
+    Ok(format!("\"{}\"", exe_str))
+}
+
+#[cfg(windows)]
+fn apply_windows_autostart(enabled: bool) -> Result<(), String> {
+    use winreg::enums::*;
+    use winreg::RegKey;
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let (run_key, _) = hkcu
+        .create_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Run")
+        .map_err(|e| format!("Failed to open HKCU Run registry key: {}", e))?;
+
+    if enabled {
+        let cmd = get_autostart_command_line()?;
+        run_key
+            .set_value("Omega", &cmd)
+            .map_err(|e| format!("Failed to set Omega Run registry value: {}", e))?;
+        println!("[AUTOSTART] Registered Windows startup entry: {}", cmd);
+    } else {
+        match run_key.delete_value("Omega") {
+            Ok(()) => println!("[AUTOSTART] Removed Windows startup registry entry."),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("Failed to remove Omega Run registry value: {}", e)),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn apply_windows_autostart(_enabled: bool) -> Result<(), String> {
+    Ok(())
+}
+
+fn set_autostart_internal(app: &AppHandle, enabled: bool) -> Result<bool, String> {
+    let updated_cfg = persist_autostart(enabled)?;
+    let state = app.state::<ShellAppState>();
+    *state.config.lock().unwrap() = updated_cfg;
+
+    if let Err(e) = apply_windows_autostart(enabled) {
+        // Do not fail toggling in dev mode where registry registration is intentionally skipped
+        eprintln!("[AUTOSTART] Registry sync notice: {}", e);
+    }
+
+    if let Some(ref item) = *state.autostart_menu_item.lock().unwrap() {
+        let _ = item.set_checked(enabled);
+    }
+
+    Ok(enabled)
+}
+
+#[tauri::command]
+fn get_autostart_status(state: State<'_, ShellAppState>) -> bool {
+    state.config.lock().unwrap().auto_start.unwrap_or(true)
+}
+
+#[tauri::command]
+fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    set_autostart_internal(&app, enabled)
+}
+
+#[tauri::command]
+fn toggle_autostart(app: AppHandle, state: State<'_, ShellAppState>) -> Result<bool, String> {
+    let current = state.config.lock().unwrap().auto_start.unwrap_or(true);
+    set_autostart_internal(&app, !current)
+}
+
+/// Ensures only one Omega desktop instance runs per user session.
+/// If another instance is already running, signals it to show the overlay and returns false.
+fn acquire_single_instance() -> bool {
     #[cfg(windows)]
     {
-        use std::process::Command;
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let my_pid = std::process::id();
-        let _ = Command::new("taskkill")
-            .args(&["/F", "/FI", "IMAGENAME eq omega.exe", "/FI", &format!("PID ne {}", my_pid)])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-        std::thread::sleep(std::time::Duration::from_millis(120));
+        type HANDLE = isize;
+        const ERROR_ALREADY_EXISTS: u32 = 183;
+        const EVENT_MODIFY_STATE: u32 = 0x0002;
+
+        extern "system" {
+            fn CreateMutexW(attrs: isize, initial_owner: i32, name: *const u16) -> HANDLE;
+            fn OpenEventW(desired_access: u32, inherit_handle: i32, name: *const u16) -> HANDLE;
+            fn SetEvent(handle: HANDLE) -> i32;
+            fn CloseHandle(handle: HANDLE) -> i32;
+            fn GetLastError() -> u32;
+        }
+
+        let mutex_name = to_wide_null(SINGLE_INSTANCE_MUTEX_NAME);
+        let handle = unsafe { CreateMutexW(0, 1, mutex_name.as_ptr()) };
+        if handle != 0 {
+            let err = unsafe { GetLastError() };
+            if err == ERROR_ALREADY_EXISTS {
+                unsafe { CloseHandle(handle) };
+                let wake_name = to_wide_null(SINGLE_INSTANCE_WAKE_EVENT);
+                let wake_handle = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, wake_name.as_ptr()) };
+                if wake_handle != 0 {
+                    unsafe {
+                        SetEvent(wake_handle);
+                        CloseHandle(wake_handle);
+                    }
+                }
+                return false;
+            }
+            // Keep mutex handle open for process lifetime so OS enforces single instance until exit.
+            return true;
+        }
     }
+    true
+}
+
+#[cfg(windows)]
+fn start_single_instance_wake_listener(app: AppHandle) {
+    std::thread::Builder::new()
+        .name("omega-instance-wake".to_string())
+        .spawn(move || {
+            type HANDLE = isize;
+            const INFINITE: u32 = 0xFFFFFFFF;
+            const WAIT_OBJECT_0: u32 = 0;
+
+            extern "system" {
+                fn CreateEventW(attrs: isize, manual_reset: i32, initial_state: i32, name: *const u16) -> HANDLE;
+                fn WaitForSingleObject(handle: HANDLE, millis: u32) -> u32;
+                fn CloseHandle(handle: HANDLE) -> i32;
+            }
+
+            let wake_name = to_wide_null(SINGLE_INSTANCE_WAKE_EVENT);
+            let event_handle = unsafe { CreateEventW(0, 0, 0, wake_name.as_ptr()) };
+            if event_handle == 0 {
+                return;
+            }
+            loop {
+                let res = unsafe { WaitForSingleObject(event_handle, INFINITE) };
+                if res != WAIT_OBJECT_0 {
+                    break;
+                }
+                let h = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    let state = h.state::<ShellAppState>();
+                    state.state_machine.lock().unwrap().set_mode(ShellMode::Launcher);
+                    show_overlay_window(&h, &state, "launcher", OVERLAY_IDLE_HEIGHT);
+                });
+            }
+            unsafe { CloseHandle(event_handle) };
+        })
+        .ok();
 }
 
 fn main() {
     #[cfg(all(windows, debug_assertions))]
     std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--remote-debugging-port=9225");
 
-    kill_orphan_instances();
+    if !acquire_single_instance() {
+        return;
+    }
     let cfg = load_config();
 
     let app_state = ShellAppState {
@@ -1067,6 +1221,7 @@ fn main() {
         backend_error: Mutex::new(None),
         initial_shown: Mutex::new(false),
         modal_dialog_open: Mutex::new(false),
+        autostart_menu_item: Mutex::new(None),
     };
 
     let app = tauri::Builder::default()
@@ -1084,7 +1239,10 @@ fn main() {
             open_search_query,
             open_local_item,
             app_ready,
-            get_backend_status
+            get_backend_status,
+            get_autostart_status,
+            set_autostart_enabled,
+            toggle_autostart
         ])
         .plugin(
             ShortcutBuilder::new()
@@ -1167,6 +1325,14 @@ fn main() {
 
             ensure_backend_running(handle);
 
+            let autostart_enabled = cfg.auto_start.unwrap_or(true);
+            if let Err(e) = apply_windows_autostart(autostart_enabled) {
+                println!("[AUTOSTART] Startup sync notice: {}", e);
+            }
+
+            #[cfg(windows)]
+            start_single_instance_wake_listener(handle.clone());
+
             create_overlay_window(handle)?;
 
             // 1. Register Launcher shortcut (Ctrl+Space) with fallback (Ctrl+Alt+Space)
@@ -1225,9 +1391,19 @@ fn main() {
 
             // Configure tray menu & tooltip
             if let Some(tray) = app.tray_by_id("omega-tray") {
-                use tauri::menu::{Menu, MenuItem};
+                use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+                let autostart_item = CheckMenuItem::with_id(
+                    app,
+                    "toggle_autostart",
+                    "Start Omega when I sign in to Windows",
+                    true,
+                    autostart_enabled,
+                    None::<&str>,
+                )?;
+                let sep = PredefinedMenuItem::separator(app)?;
                 let quit = MenuItem::with_id(app, "quit", "Quit Omega", true, None::<&str>)?;
-                let menu = Menu::with_items(app, &[&quit])?;
+                let menu = Menu::with_items(app, &[&autostart_item, &sep, &quit])?;
+                *state.autostart_menu_item.lock().unwrap() = Some(autostart_item);
                 let _ = tray.set_menu(Some(menu));
                 let _ = tray.set_tooltip(Some(format!(
                     "Omega — {} (Launcher) | {} (Web)",
@@ -1236,7 +1412,13 @@ fn main() {
 
                 let h1 = handle.clone();
                 tray.on_menu_event(move |_tray, event| {
-                    if event.id() == "quit" {
+                    if event.id() == "toggle_autostart" {
+                        let s = h1.state::<ShellAppState>();
+                        let curr = s.config.lock().unwrap().auto_start.unwrap_or(true);
+                        if let Err(e) = set_autostart_internal(&h1, !curr) {
+                            eprintln!("[AUTOSTART] Failed to toggle from tray: {}", e);
+                        }
+                    } else if event.id() == "quit" {
                         h1.exit(0);
                     }
                 });

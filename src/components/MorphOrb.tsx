@@ -106,10 +106,17 @@ export function MorphOrb({
   const pickerInputRef = useRef<HTMLInputElement>(null);
   const statusTimerRef = useRef<number>();
   const isExecutingRef = useRef(false);
+  const lastInitialFileRef = useRef<string | null>(initialFile?.path ?? null);
 
   // Sync initialFile or initialAction when passed from parent
   useEffect(() => {
     if (initialFile) {
+      if (lastInitialFileRef.current !== initialFile.path) {
+        lastInitialFileRef.current = initialFile.path;
+        setConversationHistory([]);
+        setAnswerText("");
+        setErrorMsg(null);
+      }
       setActiveFile(initialFile);
     }
     if (initialAction) {
@@ -218,16 +225,29 @@ export function MorphOrb({
         conversationHistory
       );
 
-      const finalOutput = fullRes || streamedText || "Analysis complete.";
-      setAnswerText(finalOutput);
+      const finalOutput = (fullRes || streamedText).trim();
+      if (!finalOutput) {
+        setAnswerText("");
+        setErrorMsg("No analysis output was generated. Please check that Ollama is running and retry.");
+        setIsStreaming(false);
+        isExecutingRef.current = false;
+        setState("morphing-to-card");
+        await new Promise((r) => setTimeout(r, 260));
+        setState("card");
+        return;
+      }
+      setAnswerText(fullRes || streamedText);
 
       // Record in conversation history for multi-turn Q&A
       setConversationHistory((prev) => [
         ...prev,
         { role: "user", content: query || "Analyze this file" },
-        { role: "assistant", content: finalOutput },
+        { role: "assistant", content: fullRes || streamedText },
       ]);
 
+      setIsStreaming(false);
+      isExecutingRef.current = false;
+      setProgressLabel("");
       setState("morphing-to-card");
       await new Promise((r) => setTimeout(r, 260));
       setState("card");
@@ -269,8 +289,8 @@ export function MorphOrb({
     // If an active file is selected, route prompt to document Q&A
     if (activeFile) {
       if (lowerQ === "analyze" || lowerQ === "analyze this file" || lowerQ === "analyze this" ||
-          lowerQ === "summarize" || lowerQ === "summarize this file" ||
-          lowerQ === "explain" || lowerQ === "explain this file") {
+        lowerQ === "summarize" || lowerQ === "summarize this file" ||
+        lowerQ === "explain" || lowerQ === "explain this file") {
         await runDocumentAnalysis(activeFile, "analyze", "");
         return;
       }
@@ -339,6 +359,7 @@ export function MorphOrb({
 
         setAnswerText(fullResponse || streamedSoFar || "Done.");
         setIsStreaming(false);
+        isExecutingRef.current = false;
 
         setState("morphing-to-card");
         await new Promise((r) => setTimeout(r, 260));
@@ -392,6 +413,7 @@ export function MorphOrb({
   const handleSelectFileItem = useCallback(async (path: string, name: string) => {
     const fileObj: ActiveFileContext = { path, name };
     setActiveFile(fileObj);
+    setConversationHistory([]);
     onSelectFile?.(fileObj);
     await runDocumentAnalysis(fileObj, currentAction, "");
   }, [currentAction, onSelectFile, runDocumentAnalysis]);
@@ -532,7 +554,7 @@ export function MorphOrb({
                 <span className="mo-browse-icon">📂</span>
                 <span>Browse with Windows File Picker...</span>
               </button>
-              <div className="mo-picker-hint">Supports PDF, DOCX, TXT, Markdown, and code</div>
+              <div className="mo-picker-hint">Supports PDF, DOCX, PPTX, TXT, Markdown, and code</div>
             </div>
 
             {/* Quick Search Input */}
@@ -779,8 +801,19 @@ export function MorphOrb({
             <div className="mo-card-body">
               {errorMsg ? (
                 <div className="mo-error-box">
-                  <div className="mo-error-title">⚠ Analysis Notice</div>
-                  <div className="mo-error-msg">{errorMsg}</div>
+                  <div className="mo-error-title">⚠ Analysis Failed</div>
+                  <div className="mo-error-msg" style={{ whiteSpace: "pre-line" }}>{errorMsg}</div>
+                  {activeFile && (
+                    <div style={{ marginTop: 10 }}>
+                      <button
+                        type="button"
+                        className="mo-footer-btn"
+                        onClick={() => runDocumentAnalysis(activeFile, currentAction, "")}
+                      >
+                        Retry Analysis
+                      </button>
+                    </div>
+                  )}
                 </div>
               ) : plan ? (
                 <div className="mo-plan-view">

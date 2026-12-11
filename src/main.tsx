@@ -93,6 +93,10 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     if (params.has("demo")) document.body.classList.add("demo");
 
+    let overlayVisible = true;
+    let backendUpLocal = false;
+    let lastHealthCheck = Date.now();
+
     (async () => {
       try {
         setApiKey(await invoke("get_api_key"));
@@ -113,10 +117,12 @@ export default function App() {
 
       try { await invoke("app_ready"); } catch { /* dev in browser */ }
       warmBackend();
-      setBackendUp(await health());
+      const initialOk = await health();
+      backendUpLocal = initialOk;
+      lastHealthCheck = Date.now();
+      setBackendUp(initialOk);
     })();
 
-    // Listen to native shell mode changes from Rust state machine
     let unlisten: (() => void) | undefined;
     (async () => {
       try {
@@ -173,12 +179,24 @@ export default function App() {
             setWorkspaceViewConfig(null);
             clearTimeout(webDebounceRef.current);
           }
+          overlayVisible = m !== "hidden";
+          if (overlayVisible && (!backendUpLocal || Date.now() - lastHealthCheck > 15000)) {
+            lastHealthCheck = Date.now();
+            health().then((ok) => { backendUpLocal = ok; setBackendUp(ok); });
+          }
         });
       } catch { /* dev in browser */ }
     })();
 
     inputRef.current?.focus();
-    const t = setInterval(async () => setBackendUp(await health()), 15000);
+    const t = setInterval(async () => {
+      // Skip periodic health requests while the overlay is hidden and backend is already healthy
+      if (!overlayVisible && backendUpLocal) return;
+      lastHealthCheck = Date.now();
+      const ok = await health();
+      backendUpLocal = ok;
+      setBackendUp(ok);
+    }, 15000);
     return () => {
       clearInterval(t);
       if (unlisten) unlisten();
@@ -499,6 +517,21 @@ export default function App() {
 
     if (item.type === "history") {
       setQuery(item.command || item.title);
+      return;
+    }
+
+    if (item.type === "settings" && item.command === "__toggle_autostart__") {
+      try {
+        const enabled = await invoke<boolean>("toggle_autostart");
+        showToast(
+          enabled
+            ? "Windows startup enabled: Omega will launch automatically on sign-in."
+            : "Windows startup disabled.",
+          3200
+        );
+      } catch (e) {
+        showToast(`Could not update startup setting: ${String(e)}`, 4000);
+      }
       return;
     }
 

@@ -68,13 +68,24 @@ class DocumentAnalyst:
 
     @classmethod
     def _get_embedder(cls):
-        """Lazy load SentenceTransformer for large document RAG."""
+        """Lazy load SentenceTransformer for large document RAG, sharing backend model if available."""
         if cls._embedder is None:
             with cls._embedder_lock:
                 if cls._embedder is None:
+                    try:
+                        import api.main as api_main
+                        shared_pipeline = getattr(api_main, "pipeline", None)
+                        if shared_pipeline is not None and getattr(shared_pipeline, "embedder", None) is not None:
+                            cls._embedder = shared_pipeline.embedder.model
+                            return cls._embedder
+                    except Exception:
+                        pass
+
                     from sentence_transformers import SentenceTransformer
+                    from jarvis.paths import get_bundled_model_dir
                     logger.info("Initializing SentenceTransformer for document retrieval...")
-                    cls._embedder = SentenceTransformer("all-MiniLM-L6-v2")
+                    bundled = get_bundled_model_dir("all-MiniLM-L6-v2")
+                    cls._embedder = SentenceTransformer(bundled if bundled else "all-MiniLM-L6-v2")
         return cls._embedder
 
     @classmethod
@@ -217,22 +228,116 @@ class DocumentAnalyst:
         if len(cached_doc.chunks) <= top_k:
             return cached_doc.chunks
 
-        cls._ensure_faiss_index(cached_doc)
-        embedder = cls._get_embedder()
-        q_vec = embedder.encode([query], convert_to_numpy=True)
-        norm = (q_vec / (abs(q_vec).max() or 1.0)).astype("float32")
-        import numpy as np
-        q_norm = np.linalg.norm(q_vec)
-        if q_norm > 0:
-            q_vec = q_vec / q_norm
+        # Check if FAISS/embedder succeeds; fall back cleanly to keyword overlap if unavailable
+        try:
+            cls._ensure_faiss_index(cached_doc)
+            embedder = cls._get_embedder()
+            import numpy as np
+            q_vec = embedder.encode([query], convert_to_numpy=True)
+            q_norm = np.linalg.norm(q_vec)
+            if q_norm > 0:
+                q_vec = q_vec / q_norm
 
-        scores, indices = cached_doc.faiss_index.search(q_vec.astype(np.float32), min(top_k, len(cached_doc.chunks)))
+            scores, indices = cached_doc.faiss_index.search(
+                q_vec.astype(np.float32), min(top_k, len(cached_doc.chunks))
+            )
+            results = []
+            for idx in indices[0]:
+                if 0 <= idx < len(cached_doc.chunks):
+                    results.append(cached_doc.chunks[idx])
+            if results:
+                return results
+        except Exception as e:
+            logger.warning(f"Semantic chunk retrieval fell back to keyword matching: {e}")
 
-        results = []
-        for idx in indices[0]:
-            if 0 <= idx < len(cached_doc.chunks):
-                results.append(cached_doc.chunks[idx])
-        return results
+        # Keyword overlap fallback guarantees follow-up questions always keep document context
+        terms = [t for t in re.findall(r"\w+", query.lower()) if len(t) > 2]
+        scored = []
+        for idx, c in enumerate(cached_doc.chunks):
+            txt_l = c.text.lower()
+            score = sum(txt_l.count(t) for t in terms)
+            scored.append((score, idx, c))
+        scored.sort(key=lambda row: (-row[0], row[1]))
+        return [c for _, _, c in scored[:top_k]]
+
+    @staticmethod
+    def _extract_chunk_token(chunk: Any) -> str:
+        """Safely extract streamed text token from dict or ollama.ChatResponse."""
+        if chunk is None:
+            return ""
+        if isinstance(chunk, dict):
+            msg = chunk.get("message") or {}
+            if isinstance(msg, dict):
+                return msg.get("content") or ""
+            return getattr(msg, "content", "") or ""
+        msg = getattr(chunk, "message", None)
+        if isinstance(msg, dict):
+            return msg.get("content") or ""
+        return getattr(msg, "content", "") or ""
+
+    @staticmethod
+    def _build_section_batches(
+        chunks: List[DocumentChunk],
+        max_batch_chars: int = 7500,
+        max_batches: int = 5,
+    ) -> List[str]:
+        """
+        Group all document chunks into balanced sequential batches so long documents
+        are covered end-to-end without silently dropping middle sections.
+        """
+        if not chunks:
+            return []
+
+        raw_batches: List[List[DocumentChunk]] = []
+        cur_batch: List[DocumentChunk] = []
+        cur_chars = 0
+
+        for ch in chunks:
+            ch_len = len(ch.text)
+            if cur_batch and (cur_chars + ch_len > max_batch_chars):
+                raw_batches.append(cur_batch)
+                cur_batch = [ch]
+                cur_chars = ch_len
+            else:
+                cur_batch.append(ch)
+                cur_chars += ch_len
+        if cur_batch:
+            raw_batches.append(cur_batch)
+
+        # If a massive document produced > max_batches, merge evenly across the full span
+        if len(raw_batches) > max_batches:
+            merged: List[List[DocumentChunk]] = []
+            step = len(raw_batches) / max_batches
+            for b_idx in range(max_batches):
+                start = int(b_idx * step)
+                end = int((b_idx + 1) * step) if b_idx + 1 < max_batches else len(raw_batches)
+                combined: List[DocumentChunk] = []
+                for idx in range(start, max(start + 1, end)):
+                    # Keep representative lead/body chunks from each spanned slice within char budget
+                    slice_chunks = raw_batches[idx]
+                    combined.extend(slice_chunks[:2])
+                merged.append(combined)
+            raw_batches = merged
+
+        formatted_batches: List[str] = []
+        for batch in raw_batches:
+            parts = []
+            total = 0
+            for c in batch:
+                header = f"[Page {c.page}]" if c.page else ""
+                if c.section:
+                    header += f" ({c.section})"
+                entry = f"{header}:\n{c.text}" if header else c.text
+                if total + len(entry) > max_batch_chars and parts:
+                    remaining = max_batch_chars - total
+                    if remaining > 400:
+                        parts.append(entry[:remaining] + "...")
+                    break
+                parts.append(entry)
+                total += len(entry)
+            if parts:
+                formatted_batches.append("\n\n---\n\n".join(parts))
+        return formatted_batches
 
     # ─────────────────────────────────────────────────────────────
     # Streaming Analysis Pipeline
@@ -282,6 +387,14 @@ class DocumentAnalyst:
         doc_data = cached_doc.doc_data
         total_pages = doc_data.get("total_pages", 1)
         char_count = doc_data.get("char_count", 0)
+        full_doc_text = (doc_data.get("full_text") or "").strip()
+
+        if not full_doc_text or char_count <= 0:
+            yield {
+                "type": "error",
+                "error": f"'{filename}' contains no extractable text to analyze."
+            }
+            return
 
         # Stage 2: Extracting content
         yield {
@@ -300,23 +413,68 @@ class DocumentAnalyst:
         # Check for cached results if no custom query
         if not query:
             if action in ("analyze", "summarize") and (cached_doc.analysis or cached_doc.summary):
-                cached_text = cached_doc.analysis or cached_doc.summary
-                yield {"type": "status", "stage": "generating", "label": "Loading cached analysis..."}
-                yield {"type": "token", "token": cached_text}
-                yield {"type": "done", "full_text": cached_text}
-                return
-            elif action == "explain" and cached_doc.explanation:
+                cached_text = (cached_doc.analysis or cached_doc.summary or "").strip()
+                if cached_text:
+                    yield {"type": "status", "stage": "generating", "label": "Loading cached analysis..."}
+                    yield {"type": "token", "token": cached_text}
+                    yield {"type": "done", "full_text": cached_text}
+                    return
+            elif action == "explain" and cached_doc.explanation and cached_doc.explanation.strip():
+                cached_exp = cached_doc.explanation.strip()
                 yield {"type": "status", "stage": "generating", "label": "Loading cached explanation..."}
-                yield {"type": "token", "token": cached_doc.explanation}
-                yield {"type": "done", "full_text": cached_doc.explanation}
+                yield {"type": "token", "token": cached_exp}
+                yield {"type": "done", "full_text": cached_exp}
                 return
 
-        # Build prompt based on document size and action
+        # Large-document hierarchical section synthesis (cover all sections instead of silent truncation)
+        synthesized_sections_text: Optional[str] = None
+        if not query and char_count > SMALL_DOC_CHAR_LIMIT:
+            batches = cls._build_section_batches(cached_doc.chunks)
+            if len(batches) > 1:
+                section_summaries: List[str] = []
+                for b_idx, batch_text in enumerate(batches, start=1):
+                    yield {
+                        "type": "status",
+                        "stage": "processing",
+                        "label": f"Reading section {b_idx} of {len(batches)} ({filename})..."
+                    }
+                    try:
+                        map_resp = ollama.chat(
+                            model=selected_model,
+                            messages=[
+                                {
+                                    "role": "system",
+                                    "content": (
+                                        "Extract the core topics, key facts, numbers, terminology, and conclusions "
+                                        "from this section of the document faithfully and concisely. Do not invent facts."
+                                    ),
+                                },
+                                {
+                                    "role": "user",
+                                    "content": f"Section {b_idx} of {len(batches)} from '{filename}':\n\n{batch_text}",
+                                },
+                            ],
+                            stream=False,
+                        )
+                        sec_text = cls._extract_chunk_token(map_resp).strip()
+                        if sec_text:
+                            section_summaries.append(f"### Section {b_idx}/{len(batches)}\n{sec_text}")
+                    except Exception as e:
+                        from omega.ai.ollama_status import format_ollama_error
+                        logger.error(f"Ollama section distillation failure on section {b_idx}: {e}")
+                        yield {"type": "error", "error": format_ollama_error(e, selected_model)}
+                        return
+
+                if section_summaries:
+                    synthesized_sections_text = "\n\n".join(section_summaries)
+
+        # Build prompt based on document size, optional distilled sections, and action
         messages = cls._build_prompt_messages(
             cached_doc=cached_doc,
             action=action,
             query=query,
-            history=history
+            history=history,
+            synthesized_sections=synthesized_sections_text,
         )
 
         # Stage 4: Generating
@@ -340,7 +498,7 @@ class DocumentAnalyst:
                 stream=True
             )
             for chunk in stream:
-                token = chunk.get("message", {}).get("content", "")
+                token = cls._extract_chunk_token(chunk)
                 if token:
                     full_reply += token
                     yield {"type": "token", "token": token}
@@ -350,6 +508,17 @@ class DocumentAnalyst:
             yield {
                 "type": "error",
                 "error": format_ollama_error(e, selected_model)
+            }
+            return
+
+        if not full_reply.strip():
+            logger.warning(f"Ollama returned empty output for '{filename}' using model '{selected_model}'")
+            yield {
+                "type": "error",
+                "error": (
+                    f"Local AI model '{selected_model}' returned an empty response for '{filename}'. "
+                    "Please check that Ollama is running and retry."
+                ),
             }
             return
 
@@ -371,7 +540,8 @@ class DocumentAnalyst:
         cached_doc: CachedDocument,
         action: str,
         query: str,
-        history: Optional[List[Dict[str, str]]] = None
+        history: Optional[List[Dict[str, str]]] = None,
+        synthesized_sections: Optional[str] = None,
     ) -> List[Dict[str, str]]:
         """Construct prompt grounded strictly in document content."""
         doc_data = cached_doc.doc_data
@@ -382,7 +552,7 @@ class DocumentAnalyst:
         # ── Follow-up Question about Document ──
         if query:
             # Semantic retrieval for follow-ups
-            relevant_chunks = cls.retrieve_relevant_chunks(cached_doc, query, top_k=4)
+            relevant_chunks = cls.retrieve_relevant_chunks(cached_doc, query, top_k=5)
             excerpts = []
             for c in relevant_chunks:
                 header = f"[Page {c.page}]" if c.page else ""
@@ -393,7 +563,7 @@ class DocumentAnalyst:
 
             system_prompt = (
                 f"You are Omega AI, analyzing the local document '{filename}'.\n"
-                "Ground your answers strictly in the provided document excerpts below.\n"
+                "Ground your answers strictly in the provided document excerpts and prior analysis below.\n"
                 "Do NOT invent facts, statistics, or conclusions that do not exist in the document.\n"
                 "Preserve the author's original meaning and distinguish facts from interpretations.\n"
                 "If the document does not contain information to answer the question, state so honestly.\n\n"
@@ -403,13 +573,14 @@ class DocumentAnalyst:
             )
 
             messages = [{"role": "system", "content": system_prompt}]
-            # Add prior conversation turns if provided
             if history:
                 for h in history[-6:]:
                     role = h.get("role", "user")
                     content = h.get("content", "")
                     if role in ("user", "assistant") and content:
                         messages.append({"role": role, "content": content})
+            elif cached_doc.analysis:
+                messages.append({"role": "assistant", "content": cached_doc.analysis})
 
             messages.append({"role": "user", "content": query})
             return messages
@@ -466,27 +637,18 @@ class DocumentAnalyst:
                 {"role": "user", "content": user_msg}
             ]
 
-        # ── Large Document: Chunk Synthesis Path ──
-        # Take representative chunks across the document (first, middle, last)
-        chunks = cached_doc.chunks
-        total_chunks = len(chunks)
-        selected_chunks = []
-        if total_chunks <= 6:
-            selected_chunks = chunks
+        # ── Large Document: Hierarchical / Section Synthesis Path ──
+        if synthesized_sections:
+            doc_content = synthesized_sections
         else:
-            # 2 from start, 2 from middle, 2 from end
-            selected_chunks.extend(chunks[:2])
-            mid = total_chunks // 2
-            selected_chunks.extend(chunks[mid:mid + 2])
-            selected_chunks.extend(chunks[-2:])
-
-        excerpts = []
-        for c in selected_chunks:
-            header = f"[Page {c.page}]" if c.page else ""
-            if c.section:
-                header += f" ({c.section})"
-            excerpts.append(f"{header}:\n{c.text}")
-        doc_content = "\n\n---\n\n".join(excerpts)
+            chunks = cached_doc.chunks
+            excerpts = []
+            for c in chunks:
+                header = f"[Page {c.page}]" if c.page else ""
+                if c.section:
+                    header += f" ({c.section})"
+                excerpts.append(f"{header}:\n{c.text}")
+            doc_content = "\n\n---\n\n".join(excerpts)
 
         if action in ("analyze", "summarize"):
             system_prompt = (

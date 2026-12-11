@@ -167,3 +167,93 @@ def test_api_document_stream_missing_file():
         headers=API_HEADERS
     )
     assert resp.status_code == 404
+
+
+def test_extract_pptx(tmp_path):
+    import zipfile
+    pptx_path = tmp_path / "deck.pptx"
+    slide1 = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+        'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+        '<p:cSld><p:spTree><p:sp><p:txBody>'
+        '<a:p><a:r><a:t>Quantum Computing Basics</a:t></a:r></a:p>'
+        '<a:p><a:r><a:t>Qubits support superposition and entanglement.</a:t></a:r></a:p>'
+        '</p:txBody></p:sp></p:spTree></p:cSld></p:sld>'
+    )
+    notes1 = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<p:notes xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+        'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+        '<p:cSld><p:spTree><p:sp><p:txBody>'
+        '<a:p><a:r><a:t>Explain Bloch sphere visually.</a:t></a:r></a:p>'
+        '</p:txBody></p:sp></p:spTree></p:cSld></p:notes>'
+    )
+    with zipfile.ZipFile(pptx_path, "w") as zf:
+        zf.writestr("ppt/slides/slide1.xml", slide1)
+        zf.writestr("ppt/notesSlides/notesSlide1.xml", notes1)
+
+    res = DocumentExtractor.extract(str(pptx_path))
+    assert res["ext"] == ".pptx"
+    assert res["total_pages"] == 1
+    assert "Quantum Computing Basics" in res["full_text"]
+    assert "Bloch sphere" in res["full_text"]
+    assert res["error"] is None
+
+
+def test_stream_analysis_rejects_empty_ollama_response(sample_txt_file):
+    from unittest.mock import patch
+
+    with patch("omega.document.analyst.ollama.chat", return_value=iter([{"message": {"content": ""}}])):
+        events = list(DocumentAnalyst.stream_analysis(sample_txt_file, action="analyze"))
+
+    assert events[-1]["type"] == "error"
+    assert "empty response" in events[-1]["error"].lower()
+    assert not any(e.get("type") == "done" for e in events)
+
+
+def test_stream_analysis_large_doc_hierarchical_and_followup(tmp_path):
+    from unittest.mock import patch
+
+    large_doc = tmp_path / "large_report.txt"
+    section_a = "SECTION_ALPHA: Renewable solar microgrids increased rural uptime by 42%.\n\n" * 60
+    section_b = "SECTION_MIDDLE: Solid-state battery chemistry reduced thermal runaway risk.\n\n" * 60
+    section_c = "SECTION_OMEGA: Final conclusion recommends decentralized storage hubs.\n\n" * 60
+    large_doc.write_text(section_a + section_b + section_c, encoding="utf-8")
+
+    map_prompts = []
+
+    def fake_ollama_chat(model, messages, stream=False):
+        if not stream:
+            map_prompts.append(messages[-1]["content"])
+            return {"message": {"content": f"Distilled section summary ({len(map_prompts)})."}}
+        user_txt = messages[-1]["content"]
+        assert "Distilled section summary (1)." in user_txt
+        return iter([
+            {"message": {"content": "### Document Overview\nMicrogrids & storage analysis.\n"}},
+            {"message": {"content": "### Conclusions & Key Takeaways\nDecentralized storage works."}},
+        ])
+
+    with patch("omega.document.analyst.ollama.chat", side_effect=fake_ollama_chat):
+        events = list(DocumentAnalyst.stream_analysis(str(large_doc), action="analyze"))
+
+    assert len(map_prompts) >= 2
+    assert any("SECTION_MIDDLE" in p for p in map_prompts)
+    assert events[-1]["type"] == "done"
+    assert "Microgrids & storage analysis" in events[-1]["full_text"]
+
+    # Follow-up should retain context and stream grounded response
+    with patch("omega.document.analyst.ollama.chat", return_value=iter([{"message": {"content": "Thermal runaway risk was reduced."}}])):
+        q_events = list(DocumentAnalyst.stream_analysis(str(large_doc), action="ask", query="What happened to battery safety?"))
+    assert q_events[-1]["type"] == "done"
+    assert "Thermal runaway risk" in q_events[-1]["full_text"]
+
+
+def test_frontend_error_not_swallowed_and_no_fake_complete():
+    api_code = (ROOT_DIR / "src" / "api.ts").read_text(encoding="utf-8") if False else ""
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    api_ts = (root / "src" / "api.ts").read_text(encoding="utf-8")
+    morph_tsx = (root / "src" / "components" / "MorphOrb.tsx").read_text(encoding="utf-8")
+    assert 'if (parseErr instanceof Error && parseErr.message.includes("Document analysis"))' not in api_ts
+    assert '|| "Analysis complete."' not in morph_tsx

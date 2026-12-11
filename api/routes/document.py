@@ -127,16 +127,70 @@ async def pick_native_file():
             selected_path = filedialog.askopenfilename(
                 title="Select a Document to Analyze — Omega AI",
                 filetypes=[
-                    ("Supported Documents (*.pdf, *.docx, *.txt, *.md)", "*.pdf;*.docx;*.txt;*.md;*.markdown;*.py;*.json"),
+                    ("Supported Documents (*.pdf, *.docx, *.pptx, *.txt, *.md)", "*.pdf;*.docx;*.pptx;*.txt;*.md;*.markdown;*.py;*.json"),
                     ("PDF Documents (*.pdf)", "*.pdf"),
                     ("Word Documents (*.docx)", "*.docx"),
+                    ("PowerPoint Presentations (*.pptx)", "*.pptx"),
                     ("Text & Markdown (*.txt, *.md)", "*.txt;*.md;*.markdown"),
                     ("All Files (*.*)", "*.*")
                 ]
             )
             root.destroy()
+            if selected_path:
+                return selected_path
         except Exception as e:
-            logger.warning(f"Tkinter file picker failed: {e}")
+            logger.debug(f"Tkinter file picker unavailable, trying Win32 dialog: {e}")
+
+        if os.name == "nt":
+            try:
+                import ctypes
+                from ctypes import wintypes
+
+                class OPENFILENAMEW(ctypes.Structure):
+                    _fields_ = [
+                        ("lStructSize", wintypes.DWORD),
+                        ("hwndOwner", wintypes.HWND),
+                        ("hInstance", wintypes.HINSTANCE),
+                        ("lpstrFilter", wintypes.LPCWSTR),
+                        ("lpstrCustomFilter", wintypes.LPWSTR),
+                        ("nMaxCustFilter", wintypes.DWORD),
+                        ("nFilterIndex", wintypes.DWORD),
+                        ("lpstrFile", wintypes.LPWSTR),
+                        ("nMaxFile", wintypes.DWORD),
+                        ("lpstrFileTitle", wintypes.LPWSTR),
+                        ("nMaxFileTitle", wintypes.DWORD),
+                        ("lpstrInitialDir", wintypes.LPCWSTR),
+                        ("lpstrTitle", wintypes.LPCWSTR),
+                        ("Flags", wintypes.DWORD),
+                        ("nFileOffset", wintypes.WORD),
+                        ("nFileExtension", wintypes.WORD),
+                        ("lpstrDefExt", wintypes.LPCWSTR),
+                        ("lCustData", wintypes.LPARAM),
+                        ("lpfnHook", wintypes.LPVOID),
+                        ("lpTemplateName", wintypes.LPCWSTR),
+                        ("pvReserved", wintypes.LPVOID),
+                        ("dwReserved", wintypes.DWORD),
+                        ("FlagsEx", wintypes.DWORD),
+                    ]
+
+                buf = ctypes.create_unicode_buffer(1024)
+                filt = (
+                    "Supported Documents (*.pdf;*.docx;*.pptx;*.txt;*.md)\0"
+                    "*.pdf;*.docx;*.pptx;*.txt;*.md;*.markdown;*.py;*.json\0"
+                    "All Files (*.*)\0*.*\0\0"
+                )
+                ofn = OPENFILENAMEW()
+                ofn.lStructSize = ctypes.sizeof(OPENFILENAMEW)
+                ofn.lpstrFilter = filt
+                ofn.nFilterIndex = 1
+                ofn.lpstrFile = ctypes.cast(buf, wintypes.LPWSTR)
+                ofn.nMaxFile = 1024
+                ofn.lpstrTitle = "Select a Document to Analyze"
+                ofn.Flags = 0x00001000 | 0x00000800 | 0x00000008  # FILEMUSTEXIST | PATHMUSTEXIST | NOCHANGEDIR
+                if ctypes.windll.comdlg32.GetOpenFileNameW(ctypes.byref(ofn)):
+                    selected_path = buf.value
+            except Exception as e:
+                logger.warning(f"Win32 file picker failed: {e}")
 
         return selected_path
 
@@ -166,7 +220,7 @@ async def get_recent_documents(limit: int = 10):
         os.path.normpath(os.path.expanduser("~/Desktop")),
         os.path.normpath(os.getcwd())
     ]
-    supported_exts = {".pdf", ".docx", ".txt", ".md", ".markdown"}
+    supported_exts = {".pdf", ".docx", ".pptx", ".txt", ".md", ".markdown"}
     results = []
     seen = set()
 
