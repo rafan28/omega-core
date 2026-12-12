@@ -22,17 +22,39 @@ The packaged Windows installer bundles the Tauri desktop shell, local FastAPI ba
 
 ## Screenshots
 
-Clean screenshots from the installed Windows application will be added to [`assets/screenshots/`](assets/screenshots/README.md) before the public release. Placeholder entries and capture guidelines are prepared below without synthetic or unverified images:
+### Main Floating Search Pill
+Idle transparent search pill summoned over the desktop with `Ctrl + Space`.
 
-| View | Planned File |
-|---|---|
-| Main floating search pill (idle) | `assets/screenshots/01-floating-search-pill.png` |
-| Universal Search results dropdown | `assets/screenshots/02-universal-search-dropdown.png` |
-| Google Search mode | `assets/screenshots/03-google-search-mode.png` |
-| Workspace management panel | `assets/screenshots/04-workspace-management.png` |
-| Workspace editor | `assets/screenshots/05-workspace-editor.png` |
-| Browser tab restoration | `assets/screenshots/06-browser-tab-restoration.png` |
-| Document analysis panel | `assets/screenshots/07-document-analysis.png` |
+<img src="assets/screenshots/01-floating-search-pill.webp.png" alt="Omega idle floating search pill" width="760" />
+
+### Universal Search Dropdown
+Search installed applications (with extracted native Windows icons), local files, and direct **Analyze** actions.
+
+<img src="assets/screenshots/02-universal-search-dropdown.webp.png" alt="Omega Universal Search dropdown showing Brave icons and file results" width="760" />
+
+### Google Search Mode
+Switch with `Ctrl + Shift + Space` to search Google or jump directly to visited sites with inline completion.
+
+<img src="assets/screenshots/03-google-search-mode.webp.png" alt="Omega Google Search mode with green highlight and inline completion" width="760" />
+
+### Workspace Search Results
+Quickly find and restore saved workspaces or open the workspace manager directly from search.
+
+<img src="assets/screenshots/04-workspace-search-results.webp.png" alt="Omega Workspace search results for Coding, Gaming, and Study" width="760" />
+
+### Workspace Management Panel
+Capture desktop snapshots, review restorable vs. missing apps, create profiles, or trigger **Restore**, **Edit**, **Duplicate**, and **Delete**.
+
+<img src="assets/screenshots/05-workspace-management.webp.png" alt="Omega Workspace Management panel showing saved workspace cards" width="760" />
+
+### Document Analysis Panel
+Stream structured summaries, key findings, concept explanations, and contextual follow-up Q&A powered by local Ollama.
+
+<img src="assets/screenshots/06-document-analysis.webp.png" alt="Omega Document Analysis view summarizing a presentation file" width="760" />
+
+#### Remaining Screenshots Still Needed
+- **Workspace Editor:** Add a capture showing workspace editing (app launch arguments, working directories, and window arrangement).
+- **Browser Tab Restoration:** Add a capture showing saved tabs restored in Microsoft Edge or Google Chrome.
 
 ---
 
@@ -70,14 +92,30 @@ Clean screenshots from the installed Windows application will be added to [`asse
 
 ## Installation (Windows)
 
-End users do **not** need Python, Node.js, or Rust installed.
+Omega ships as a standalone Windows desktop installer. Everyday users do **not** need Python, Node.js, Rust, or any terminal setup.
 
-1. **Download:** Once the first public release is published, download `Omega_2.0.0_x64-setup.exe` from the [GitHub Releases](https://github.com/rafan28/omega-core/releases) page *(Windows 10 or 11, 64-bit)*.
-2. **Install:** Run `Omega_2.0.0_x64-setup.exe`. The NSIS installer sets up Omega per-user under `%LOCALAPPDATA%\Omega` (no Administrator rights required) and downloads the Microsoft Edge WebView2 bootstrapper only if WebView2 Runtime is missing.
-3. **Launch:** Open **Omega** from the Start Menu or Desktop shortcut; it starts its bundled `omega-backend.exe` automatically and shows the search pill.
-4. **Automatic Startup:** Installed builds register `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Omega` by default so Omega starts when you sign in to Windows. Toggle this anytime via the system tray (**Start Omega when I sign in to Windows**) or by searching `startup` inside Omega.
+### System Requirements
+- **Operating System:** Windows 10 or Windows 11 (64-bit / x64).
+- **Bundled Runtime:** The installer includes the Tauri desktop shell, packaged local backend (`omega-backend.exe`), and the `all-MiniLM-L6-v2` embedding model.
+- **Microsoft Edge WebView2 Runtime:** Pre-installed on Windows 11 and most updated Windows 10 systems. If missing, the installer automatically downloads WebView2's lightweight bootstrapper during setup.
+- **Ollama (Optional):** Required **only** for document analysis (`Analyze`) and local AI chat. Universal Search, Google Search, Workspaces, and browser tab restoration all work without Ollama.
 
-**Dependency Split:** Universal Search, file/app launching, Web Search navigation, Workspaces, and browser tab restoration all work without Ollama. Document **Analyze** and Local AI chat require a running local Ollama setup.
+### Download and Installation
+> **Availability Note:** A public GitHub Release is not live yet while the repository prepares for public beta. Once published, the installer will be available on the [GitHub Releases](https://github.com/rafan28/omega-core/releases) page.
+
+1. Download **`Omega_2.0.0_x64-setup.exe`** from the GitHub Releases page once published.
+2. Double-click **`Omega_2.0.0_x64-setup.exe`** to start the Windows NSIS setup wizard. *(If Windows SmartScreen displays an "Unknown publisher" prompt for an unsigned pre-release binary, click **More info** → **Run anyway** only if downloaded from the official repository Releases page.)*
+3. Follow the prompts to install. Omega installs per-user into **`%LOCALAPPDATA%\Omega`** and does **not** require Administrator privileges.
+4. If Edge WebView2 Runtime is missing on your PC, allow the installer to fetch and install the WebView2 bootstrapper when prompted.
+5. After setup finishes, launch **Omega** from the Start Menu or Desktop shortcut.
+
+### First-Time Setup
+1. **Verify Omega is running:** On launch, Omega automatically starts its local backend (`omega-backend.exe`), shows an icon in the Windows system tray, and displays the floating search pill.
+2. **Open Universal Search:** Press **`Ctrl + Space`** anywhere (or left-click the tray icon) to search installed apps, files, settings, and workspaces.
+3. **Open Google Search:** Press **`Ctrl + Shift + Space`** to switch the pill to Google Search mode (green outline).
+4. **Automatic Windows Startup:** Installed builds register `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Omega` by default so Omega starts automatically when you sign in to Windows. Right-click the **Omega** tray icon (or search `startup` inside Omega and press `Enter`) to toggle **Start Omega when I sign in to Windows** anytime.
+5. **Set up Ollama (Optional):** To enable **Analyze** and local AI chat, follow [Local AI Setup (Ollama)](#local-ai-setup-ollama) to install Ollama and pull `llama3.2`.
+6. **Need help?** If Omega does not open, shortcuts conflict, or Ollama isn't detected, see [Troubleshooting](#troubleshooting).
 
 ---
 
@@ -177,49 +215,50 @@ In packaged builds, writable state lives under `%APPDATA%\Omega\` (or the reposi
 ## Troubleshooting
 
 <details>
-<summary><strong>Omega does not launch or the floating overlay is missing</strong></summary>
+<summary><strong>Omega is not opening or the floating overlay is missing</strong></summary>
 
-- Check the Windows system tray and press `Ctrl + Space`. Launching `omega.exe` again wakes the active single instance instead of opening a duplicate window.
-- Ensure Microsoft Edge WebView2 Runtime is present and check that security software has not blocked `%LOCALAPPDATA%\Omega\resources\backend\omega-backend.exe`.
+- Check the Windows system tray (near the clock) and press `Ctrl + Space`. Launching `omega.exe` again wakes the active single instance instead of opening a second window.
+- Ensure Microsoft Edge WebView2 Runtime is installed and verify antivirus software has not blocked `%LOCALAPPDATA%\Omega\resources\backend\omega-backend.exe`.
 
 </details>
 
 <details>
-<summary><strong>Keyboard shortcuts do not respond</strong></summary>
+<summary><strong>Global keyboard shortcuts are not responding</strong></summary>
 
-- Another utility may already reserve `Ctrl + Space`. Use the built-in fallback **`Ctrl + Alt + Space`** (and **`Ctrl + Shift + Alt + Space`** for Web Search) or customize hotkeys in `%APPDATA%\Omega\config.json`.
+- Another application (such as PowerToys or an IDE) may already claim `Ctrl + Space`. Try the automatic fallback **`Ctrl + Alt + Space`** (and **`Ctrl + Shift + Alt + Space`** for Google Search), or customize shortcuts in `%APPDATA%\Omega\config.json` and restart Omega.
+
+</details>
+
+<details>
+<summary><strong>Ollama is not detected</strong></summary>
+
+- Confirm Ollama is installed from [ollama.com/download/windows](https://ollama.com/download/windows) and running in the Windows system tray (or start it manually with `ollama serve`).
+- Verify `http://127.0.0.1:11434/api/tags` responds or run `ollama list` in a terminal.
+
+</details>
+
+<details>
+<summary><strong>Configured Ollama model is unavailable</strong></summary>
+
+- Pull the default model (`ollama pull llama3.2`) or check which model name is configured under `"model"` in `%APPDATA%\Omega\config.json`.
+- For PDFs, password-protected or image-only scanned documents without extractable text require external OCR before analysis.
 
 </details>
 
 <details>
 <summary><strong>Search returns no results or misses a newly installed app</strong></summary>
 
-- Start Menu and UWP app indexing runs asynchronously for 2–3 seconds after cold launch; retry typing once indexing finishes.
-- Verify the backend is healthy at `http://127.0.0.1:8000/health` or inspect `%APPDATA%\Omega\logs\`.
+- Start Menu and UWP app indexing runs asynchronously for 2–3 seconds after cold launch; wait briefly and retry typing.
+- Check `http://127.0.0.1:8000/health` or review logs in `%APPDATA%\Omega\logs\`.
 
 </details>
 
 <details>
-<summary><strong>Applications or windows fail to restore cleanly</strong></summary>
+<summary><strong>Applications, workspaces, or browser tabs fail to restore</strong></summary>
 
-- Confirm saved executable/shortcut paths still exist via **Edit** inside `list workspaces`.
-- Elevated administrator windows cannot always be launched or repositioned by a standard-user Omega process.
-
-</details>
-
-<details>
-<summary><strong>Browser tabs do not restore</strong></summary>
-
-- Tab capture/restoration applies to normal windows in **Microsoft Edge**, **Google Chrome**, and **Brave** (private windows and internal `edge://` / `chrome://` pages are skipped).
-- Matching already-open browser windows are focused instead of duplicated.
-
-</details>
-
-<details>
-<summary><strong>Document analysis fails / Ollama or model is missing</strong></summary>
-
-- Confirm Ollama is running (`ollama list`) and the configured model is pulled (`ollama pull llama3.2`).
-- Password-protected PDFs and scanned PDFs without embedded text require external OCR before analysis.
+- Verify saved executable/shortcut paths still exist via **Edit** inside `list workspaces`.
+- Elevated administrator windows may prevent standard-user Omega processes from launching or repositioning them.
+- Browser tab restoration applies to normal windows in **Microsoft Edge**, **Google Chrome**, and **Brave** (`InPrivate`/`Incognito` and internal browser URLs are skipped).
 
 </details>
 

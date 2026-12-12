@@ -1,15 +1,17 @@
 # Omega Screenshots
 
-Place captured PNG screenshots of the running Omega desktop application in this directory using the filenames below, then uncomment the corresponding image lines in `../../README.md`:
+Captured screenshots from the installed Windows Omega application belong in this directory.
 
-| Filename | What to Capture |
-|---|---|
-| `01-floating-search-pill.png` | Idle floating search pill on desktop (`Ctrl+Space`, transparent surround) |
-| `02-universal-search-dropdown.png` | Universal Search dropdown showing installed apps with native Windows icons and files |
-| `03-google-search-mode.png` | Web Search mode (`Ctrl+Shift+Space`) with green border highlight and suggestions |
-| `04-workspace-management.png` | Workspaces panel (`list workspaces`) showing saved profiles and desktop capture controls |
-| `05-workspace-editor.png` | Workspace Editor view showing editable applications, launch args, and window coordinates |
-| `06-browser-tab-restoration.png` | Restoring a workspace with saved browser tabs reopening in Edge or Chrome |
-| `07-document-analysis.png` | Unified Document Analysis view showing a PDF/DOCX analysis and follow-up suggestions |
+## Currently Present
+- `01-floating-search-pill.webp.png` — Main floating search pill (idle)
+- `02-universal-search-dropdown.webp.png` — Universal Search dropdown (apps with native icons & file `Analyze`)
+- `03-google-search-mode.webp.png` — Google Search mode (green outline & inline completion)
+- `04-workspace-search-results.webp.png` — Workspace search results (`list workspaces`)
+- `05-workspace-management.webp.png` — Workspace Management panel
+- `06-document-analysis.webp.png` — Document Analysis output & follow-up controls
+
+## Still Needed Before Public Beta
+- **Workspace Editor** (`05b-workspace-editor.png` or `07-workspace-editor.png`): Editing a workspace's apps, launch arguments, working directories, and window arrangement.
+- **Browser Tab Restoration** (`07-browser-tab-restoration.png` or `08-browser-tab-restoration.png`): Restored workspace browser tabs opened in Microsoft Edge or Google Chrome.
 
 Tip: Avoid capturing personal desktop files, notifications, or private browser tabs when taking public screenshots.

@@ -24,3 +24,4 @@ build_staging/
 omega-backend.spec
 dist/assets/
 logs/start_apps_cache.json
+.freebuff/
