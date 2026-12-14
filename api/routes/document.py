@@ -17,7 +17,6 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
 from omega.document.extractor import DocumentExtractor, DocumentExtractionError
-from omega.document.analyst import DocumentAnalyst
 from jarvis.logger import setup_logger
 
 logger = setup_logger("api.routes.document")
@@ -39,6 +38,7 @@ async def stream_document_analysis(req: DocumentStreamRequest):
     Stream document analysis with progress stages (reading, extracting, processing, generating)
     followed by token-by-token generation.
     """
+    from omega.document.analyst import DocumentAnalyst
     norm_path = os.path.normpath(req.path)
     if not os.path.exists(norm_path):
         raise HTTPException(status_code=404, detail=f"File not found: '{norm_path}'")

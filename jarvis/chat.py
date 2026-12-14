@@ -1,4 +1,3 @@
-import ollama
 from jarvis.config import get
 
 class JarvisChat:
@@ -31,6 +30,7 @@ class JarvisChat:
 
     def chat(self, user_message, context=None):
         """Non-streaming chat with optional RAG context."""
+        import ollama
         messages = self._build_messages(user_message, context)
         response = ollama.chat(model=self.model, messages=messages)
         reply = response["message"]["content"]
@@ -42,6 +42,7 @@ class JarvisChat:
 
     def chat_streaming(self, user_message, context=None):
         """Streaming chat with optional RAG context."""
+        import ollama
         messages = self._build_messages(user_message, context)
         full_reply = ""
         stream = ollama.chat(model=self.model, messages=messages, stream=True)

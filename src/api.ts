@@ -36,17 +36,8 @@ export async function health(): Promise<boolean> {
 
 export async function warmBackend(): Promise<void> {
   try {
+    // Lightweight readiness check only; SearchService warms asynchronously inside backend Stage B
     fetch(`${BASE}/health`, { signal: AbortSignal.timeout(1500) }).catch(() => {});
-    fetch(`${BASE}/omega/router`, {
-      method: "POST",
-      headers: headers(),
-      body: JSON.stringify({ text: "a" }),
-      signal: AbortSignal.timeout(1500),
-    }).catch(() => {});
-    fetch(`${BASE}/omega/search?q=a&cat=all`, {
-      headers: headers(),
-      signal: AbortSignal.timeout(8000),
-    }).catch(() => {});
   } catch {
     /* ignore background warming errors */
   }

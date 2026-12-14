@@ -118,7 +118,7 @@ fn hide_overlay(app: AppHandle, state: State<'_, ShellAppState>) {
     let t0 = Instant::now();
     *state.modal_dialog_open.lock().unwrap() = false;
     if let Some(win) = app.get_webview_window("main") {
-        let _ = win.hide();
+        native_hide_window(&win);
         let _ = win.set_size(LogicalSize::new(OVERLAY_WIDTH, OVERLAY_IDLE_HEIGHT));
         let mut sm = state.state_machine.lock().unwrap();
         sm.set_hidden();
@@ -136,10 +136,18 @@ fn set_modal_dialog_open(app: AppHandle, state: State<'_, ShellAppState>, open: 
         let is_visible = state.state_machine.lock().unwrap().is_visible();
         if is_visible {
             if let Some(win) = app.get_webview_window("main") {
-                apply_native_transparency_flags(&win, false);
-                let _ = win.show();
-                let _ = win.set_focus();
+                native_show_and_focus(&win, false);
             }
+        }
+    }
+}
+
+/// Uncloak the overlay window once WebView2 has committed its first visible painted frame.
+#[tauri::command]
+fn reveal_overlay(app: AppHandle, state: State<'_, ShellAppState>) {
+    if state.state_machine.lock().unwrap().is_visible() {
+        if let Some(win) = app.get_webview_window("main") {
+            set_window_cloaked(&win, false);
         }
     }
 }
@@ -642,11 +650,21 @@ fn apply_native_transparency_flags(win: &WebviewWindow, full_dwm_init: bool) {
                     cy: i32,
                     u_flags: u32,
                 ) -> i32;
+                fn RedrawWindow(
+                    hwnd: isize,
+                    lprc_update: isize,
+                    hrgn_update: isize,
+                    flags: u32,
+                ) -> i32;
+                fn SetClassLongPtrW(hwnd: isize, n_index: i32, dw_new_long: isize) -> isize;
             }
 
             const GWL_STYLE: i32 = -16;
             const GWL_EXSTYLE: i32 = -20;
+            const GCLP_HBRBACKGROUND: i32 = -10;
             const WS_CAPTION: i32 = 0x00C00000;
+            const WS_BORDER: i32 = 0x00800000;
+            const WS_DLGFRAME: i32 = 0x00400000;
             const WS_THICKFRAME: i32 = 0x00040000;
             const WS_MINIMIZEBOX: i32 = 0x00020000;
             const WS_MAXIMIZEBOX: i32 = 0x00010000;
@@ -655,9 +673,13 @@ fn apply_native_transparency_flags(win: &WebviewWindow, full_dwm_init: bool) {
             const WS_EX_WINDOWEDGE: i32 = 0x00000100;
             const WS_EX_CLIENTEDGE: i32 = 0x00000200;
             const WS_EX_DLGMODALFRAME: i32 = 0x00000001;
+            const WS_EX_STATICEDGE: i32 = 0x00020000;
             const WS_EX_TOOLWINDOW: i32 = 0x00000080;
             const WS_EX_APPWINDOW: i32 = 0x00040000;
 
+            const DWMWA_NCRENDERING_POLICY: u32 = 2;
+            const DWMNCRP_DISABLED: u32 = 1;
+            const DWMWA_TRANSITIONS_FORCEDISABLED: u32 = 3;
             const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
             const DWMWA_BORDER_COLOR: u32 = 34;
             const DWMWA_CAPTION_COLOR: u32 = 35;
@@ -670,19 +692,43 @@ fn apply_native_transparency_flags(win: &WebviewWindow, full_dwm_init: bool) {
             const SWP_NOACTIVATE: u32 = 0x0010;
             const SWP_FRAMECHANGED: u32 = 0x0020;
 
+            const RDW_INVALIDATE: u32 = 0x0001;
+            const RDW_ERASE: u32 = 0x0004;
+            const RDW_ALLCHILDREN: u32 = 0x0080;
+            const RDW_FRAME: u32 = 0x0400;
+
             let style = GetWindowLongW(hwnd, GWL_STYLE);
-            let new_style = (style & !(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU)) | WS_POPUP;
+            let new_style = (style
+                & !(WS_CAPTION | WS_BORDER | WS_DLGFRAME | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU))
+                | WS_POPUP;
             if new_style != style {
                 SetWindowLongW(hwnd, GWL_STYLE, new_style);
             }
 
             let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
-            let new_ex_style = (ex_style & !(WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_DLGMODALFRAME | WS_EX_APPWINDOW)) | WS_EX_TOOLWINDOW;
+            let new_ex_style = (ex_style
+                & !(WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_DLGMODALFRAME | WS_EX_STATICEDGE | WS_EX_APPWINDOW))
+                | WS_EX_TOOLWINDOW;
             if new_ex_style != ex_style {
                 SetWindowLongW(hwnd, GWL_EXSTYLE, new_ex_style);
             }
 
             if full_dwm_init {
+                let _ = SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, 0);
+                let nc_policy: u32 = DWMNCRP_DISABLED;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_NCRENDERING_POLICY,
+                    &nc_policy as *const u32 as *const std::ffi::c_void,
+                    std::mem::size_of::<u32>() as u32,
+                );
+                let no_transitions: u32 = 1;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_TRANSITIONS_FORCEDISABLED,
+                    &no_transitions as *const u32 as *const std::ffi::c_void,
+                    std::mem::size_of::<u32>() as u32,
+                );
                 let corner_pref: u32 = DWMWCP_DONOTROUND;
                 let _ = DwmSetWindowAttribute(
                     hwnd,
@@ -721,6 +767,14 @@ fn apply_native_transparency_flags(win: &WebviewWindow, full_dwm_init: bool) {
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
             );
+            if full_dwm_init {
+                let _ = RedrawWindow(
+                    hwnd,
+                    0,
+                    0,
+                    RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN,
+                );
+            }
         }
     }
 }
@@ -728,15 +782,140 @@ fn apply_native_transparency_flags(win: &WebviewWindow, full_dwm_init: bool) {
 #[cfg(not(windows))]
 fn apply_native_transparency_flags(_win: &WebviewWindow, _full_dwm_init: bool) {}
 
+#[cfg(windows)]
+fn set_window_cloaked(win: &WebviewWindow, cloaked: bool) {
+    if let Ok(hwnd_val) = win.hwnd() {
+        let hwnd = hwnd_val.0 as isize;
+        unsafe {
+            extern "system" {
+                fn DwmSetWindowAttribute(
+                    hwnd: isize,
+                    dw_attribute: u32,
+                    pv_attribute: *const std::ffi::c_void,
+                    cb_attribute: u32,
+                ) -> i32;
+            }
+            const DWMWA_CLOAK: u32 = 13;
+            let val: u32 = if cloaked { 1 } else { 0 };
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAK,
+                &val as *const u32 as *const std::ffi::c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn set_window_cloaked(_win: &WebviewWindow, _cloaked: bool) {}
+
+/// Show and focus the overlay directly via Win32 APIs so tao's `WindowState::set_visible`
+/// never executes `to_window_styles()` and resets `GWL_STYLE` back to `WS_CAPTION`.
+/// When `cloak_until_paint` is true, keeps the window cloaked at DWM level until WebView2
+/// commits a real compositor frame (via `reveal_overlay`), preventing any pre-paint flash.
+#[cfg(windows)]
+fn native_show_and_focus(win: &WebviewWindow, cloak_until_paint: bool) {
+    apply_native_transparency_flags(win, true);
+    if cloak_until_paint {
+        set_window_cloaked(win, true);
+    }
+    if let Ok(hwnd_val) = win.hwnd() {
+        let hwnd = hwnd_val.0 as isize;
+        unsafe {
+            extern "system" {
+                fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;
+                fn SetForegroundWindow(hwnd: isize) -> i32;
+                fn BringWindowToTop(hwnd: isize) -> i32;
+                fn SetFocus(hwnd: isize) -> isize;
+                fn GetForegroundWindow() -> isize;
+                fn GetWindowThreadProcessId(hwnd: isize, lpdw_process_id: *mut u32) -> u32;
+                fn GetCurrentThreadId() -> u32;
+                fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: i32) -> i32;
+                fn SetWindowPos(
+                    hwnd: isize,
+                    hwnd_insert_after: isize,
+                    x: i32,
+                    y: i32,
+                    cx: i32,
+                    cy: i32,
+                    u_flags: u32,
+                ) -> i32;
+            }
+            const SW_SHOW: i32 = 5;
+            const HWND_TOPMOST: isize = -1;
+            const SWP_NOSIZE: u32 = 0x0001;
+            const SWP_NOMOVE: u32 = 0x0002;
+
+            ShowWindow(hwnd, SW_SHOW);
+            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+
+            let fg_hwnd = GetForegroundWindow();
+            let fg_thread = if fg_hwnd != 0 {
+                GetWindowThreadProcessId(fg_hwnd, std::ptr::null_mut())
+            } else {
+                0
+            };
+            let cur_thread = GetCurrentThreadId();
+            let attached = fg_thread != 0
+                && fg_thread != cur_thread
+                && AttachThreadInput(fg_thread, cur_thread, 1) != 0;
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+            SetFocus(hwnd);
+            if attached {
+                AttachThreadInput(fg_thread, cur_thread, 0);
+            }
+        }
+    }
+    apply_native_transparency_flags(win, true);
+}
+
+#[cfg(not(windows))]
+fn native_show_and_focus(win: &WebviewWindow, _cloak_until_paint: bool) {
+    let _ = win.show();
+    let _ = win.set_focus();
+}
+
+/// Hide the overlay directly via Win32 `ShowWindow(SW_HIDE)` so tao never mutates `GWL_STYLE`.
+#[cfg(windows)]
+fn native_hide_window(win: &WebviewWindow) {
+    if let Ok(hwnd_val) = win.hwnd() {
+        let hwnd = hwnd_val.0 as isize;
+        unsafe {
+            extern "system" {
+                fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;
+            }
+            const SW_HIDE: i32 = 0;
+            ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+    set_window_cloaked(win, false);
+}
+
+#[cfg(not(windows))]
+fn native_hide_window(win: &WebviewWindow) {
+    let _ = win.hide();
+}
+
 fn show_overlay_window(app: &AppHandle, state: &ShellAppState, mode: &str, height: f64) {
     if let Some(win) = app.get_webview_window("main") {
         *state.modal_dialog_open.lock().unwrap() = false;
         *state.last_show_time.lock().unwrap() = Instant::now();
         position_window_on_active_monitor(&win, OVERLAY_WIDTH, height);
-        let _ = win.show();
-        apply_native_transparency_flags(&win, false);
-        let _ = win.set_focus();
+        native_show_and_focus(&win, true);
         let _ = app.emit("mode-changed", mode);
+        // Safety fallback: uncloak after 120ms if WebView2 rAF callback is throttled
+        let app_clone = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            let s = app_clone.state::<ShellAppState>();
+            if s.state_machine.lock().unwrap().is_visible() {
+                if let Some(w) = app_clone.get_webview_window("main") {
+                    set_window_cloaked(&w, false);
+                }
+            }
+        });
     }
 }
 
@@ -748,6 +927,9 @@ fn create_overlay_window(app: &AppHandle) -> tauri::Result<()> {
         .title("Omega")
         .inner_size(OVERLAY_WIDTH, OVERLAY_IDLE_HEIGHT)
         .resizable(false)
+        .minimizable(false)
+        .maximizable(false)
+        .closable(false)
         .decorations(false)
         .transparent(true)
         .background_color(tauri::window::Color(0, 0, 0, 0))
@@ -1233,6 +1415,7 @@ fn main() {
             get_hotkey_config,
             set_hotkey,
             hide_overlay,
+            reveal_overlay,
             set_modal_dialog_open,
             set_overlay_height,
             set_shell_mode,
@@ -1307,7 +1490,7 @@ fn main() {
                         StateAction::HideWindow => {
                             let t0 = Instant::now();
                             if let Some(win) = app.get_webview_window("main") {
-                                let _ = win.hide();
+                                native_hide_window(&win);
                                 let _ = win.set_size(LogicalSize::new(OVERLAY_WIDTH, OVERLAY_IDLE_HEIGHT));
                                 let _ = app.emit("mode-changed", "hidden");
                                 println!("[PERF] hotkey toggle -> Window hidden in {:?}µs", t0.elapsed().as_micros());
@@ -1323,7 +1506,16 @@ fn main() {
             let state = handle.state::<ShellAppState>();
             let cfg = state.config.lock().unwrap().clone();
 
-            ensure_backend_running(handle);
+            // Stage A: Show the floating search pill as early as possible without blocking on backend spawn
+            create_overlay_window(handle)?;
+
+            let h_backend = handle.clone();
+            std::thread::Builder::new()
+                .name("omega-backend-spawn".to_string())
+                .spawn(move || {
+                    ensure_backend_running(&h_backend);
+                })
+                .ok();
 
             let autostart_enabled = cfg.auto_start.unwrap_or(true);
             if let Err(e) = apply_windows_autostart(autostart_enabled) {
@@ -1332,8 +1524,6 @@ fn main() {
 
             #[cfg(windows)]
             start_single_instance_wake_listener(handle.clone());
-
-            create_overlay_window(handle)?;
 
             // 1. Register Launcher shortcut (Ctrl+Space) with fallback (Ctrl+Alt+Space)
             {
@@ -1455,7 +1645,9 @@ fn main() {
                 if elapsed.as_millis() > 150 {
                     let mut sm = state.state_machine.lock().unwrap();
                     sm.set_hidden();
-                    let _ = window.hide();
+                    if let Some(win) = app.get_webview_window(window.label()) {
+                        native_hide_window(&win);
+                    }
                     let _ = window.set_size(LogicalSize::new(OVERLAY_WIDTH, OVERLAY_IDLE_HEIGHT));
                     let _ = window.emit("mode-changed", "hidden");
                 }

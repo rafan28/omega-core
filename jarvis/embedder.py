@@ -1,8 +1,6 @@
-import numpy as np
 import os
 import json
 import threading
-import faiss
 from jarvis.paths import get_data_dir, get_bundled_model_dir
 
 EMBEDDINGS_DIR = os.path.join(get_data_dir(), "embeddings")
@@ -13,17 +11,15 @@ class Embedder:
         self.model_name = model_name
         self._model = None
         self._model_lock = threading.Lock()
+        self._faiss_index = None
+        self._index_lock = threading.Lock()
+        self._index_loaded = False
         self.embeddings_dir = EMBEDDINGS_DIR
         self._ensure_dir()
 
-        # FAISS index for fast similarity search
-        self.faiss_index = faiss.IndexFlatL2(DIMENSION)
-
-        # Metadata index: maps FAISS position → {id, text}
-        # FAISS only stores vectors, not metadata, so we track this separately
+        # Lightweight metadata read (avoids importing faiss/torch at backend boot)
         self.metadata = []
-
-        self._load_index()
+        self._load_metadata_only()
 
     @property
     def model(self):
@@ -38,6 +34,43 @@ class Embedder:
                     self._model = SentenceTransformer(model_source)
         return self._model
 
+    @property
+    def faiss_index(self):
+        """Lazy-load FAISS index on first vector operation to avoid importing faiss at boot."""
+        if not self._index_loaded:
+            self._ensure_index_loaded()
+        return self._faiss_index
+
+    @faiss_index.setter
+    def faiss_index(self, value):
+        with self._index_lock:
+            self._faiss_index = value
+            self._index_loaded = True
+
+    def _ensure_index_loaded(self):
+        with self._index_lock:
+            if self._index_loaded:
+                return
+            import faiss
+            if os.path.exists(self._faiss_path()) and os.path.exists(self._metadata_path()):
+                self._faiss_index = faiss.read_index(self._faiss_path())
+                with open(self._metadata_path(), "r", encoding="utf-8") as f:
+                    self.metadata = json.load(f)
+                print(f"[Embedder] Loaded {len(self.metadata)} embeddings from disk.")
+            else:
+                self._faiss_index = faiss.IndexFlatL2(DIMENSION)
+                print("[Embedder] No existing index found. Starting fresh.")
+            self._index_loaded = True
+
+    def _load_metadata_only(self):
+        """Read vector count metadata from disk without importing faiss."""
+        if os.path.exists(self._faiss_path()) and os.path.exists(self._metadata_path()):
+            try:
+                with open(self._metadata_path(), "r", encoding="utf-8") as f:
+                    self.metadata = json.load(f)
+            except Exception:
+                self.metadata = []
+
     def _ensure_dir(self):
         os.makedirs(self.embeddings_dir, exist_ok=True)
 
@@ -48,23 +81,20 @@ class Embedder:
         return os.path.join(self.embeddings_dir, "metadata.json")
 
     def _load_index(self):
-        """Load FAISS index and metadata from disk on startup."""
-        if os.path.exists(self._faiss_path()) and os.path.exists(self._metadata_path()):
-            self.faiss_index = faiss.read_index(self._faiss_path())
-            with open(self._metadata_path(), "r", encoding="utf-8") as f:
-                self.metadata = json.load(f)
-            print(f"[Embedder] Loaded {len(self.metadata)} embeddings from disk.")
-        else:
-            print("[Embedder] No existing index found. Starting fresh.")
+        """Load FAISS index and metadata from disk."""
+        self._index_loaded = False
+        self._ensure_index_loaded()
 
     def _save_index(self):
         """Persist FAISS index and metadata to disk."""
+        import faiss
         faiss.write_index(self.faiss_index, self._faiss_path())
         with open(self._metadata_path(), "w", encoding="utf-8") as f:
             json.dump(self.metadata, f, indent=2)
 
     def _normalize(self, vector):
         """Normalize a vector to unit length for cosine-equivalent search."""
+        import numpy as np
         norm = np.linalg.norm(vector)
         if norm == 0:
             return vector
@@ -72,12 +102,14 @@ class Embedder:
 
     def embed_text(self, text):
         """Convert a string to a normalized vector."""
+        import numpy as np
         vector = self.model.encode(text, convert_to_numpy=True)
         return self._normalize(vector).astype(np.float32)
 
     def add_entry(self, entry_id, text):
         """Embed a text entry and add it to the FAISS index."""
-        # Check if already embedded
+        import numpy as np
+        _ = self.faiss_index
         for meta in self.metadata:
             if meta["id"] == entry_id:
                 return  # already indexed
@@ -97,6 +129,7 @@ class Embedder:
 
     def search(self, query_text, top_k=5):
         """Find the most similar entries to the query."""
+        import numpy as np
         if self.faiss_index.ntotal == 0:
             return []
 
@@ -126,4 +159,6 @@ class Embedder:
         return results
 
     def get_index_size(self):
-        return self.faiss_index.ntotal
+        if self._index_loaded and self._faiss_index is not None:
+            return self._faiss_index.ntotal
+        return len(self.metadata)

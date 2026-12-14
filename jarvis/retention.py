@@ -7,8 +7,6 @@ IndexFlatL2 is append-only and does not support deletion.
 """
 
 import os
-import numpy as np
-import faiss
 import json
 from datetime import datetime, timedelta
 from jarvis.memory import Memory
@@ -118,6 +116,8 @@ class MemoryRetention:
         if not self.embedder:
             return 0
 
+        import numpy as np
+        import faiss
         deleted_id_set = set(str(id) for id in deleted_ids)
 
         # Filter metadata to keep only non-deleted entries

@@ -4,8 +4,6 @@ import asyncio
 
 from api.models import ChatRequest, ChatResponse
 from api.dependencies import get_context_builder
-from jarvis.chat import JarvisChat
-from jarvis.context import ContextBuilder
 
 router = APIRouter()
 
@@ -16,6 +14,7 @@ _jarvis_chat = None
 def get_chat():
     global _jarvis_chat
     if _jarvis_chat is None:
+        from jarvis.chat import JarvisChat
         _jarvis_chat = JarvisChat()
     return _jarvis_chat
 
@@ -23,7 +22,7 @@ def get_chat():
 @router.post("/", response_model=ChatResponse)
 async def chat(
     request: ChatRequest,
-    context_builder: ContextBuilder = Depends(get_context_builder)
+    context_builder = Depends(get_context_builder)
 ):
     """
     Send a message to Jarvis and get a response.
@@ -57,7 +56,7 @@ async def chat(
 @router.post("/stream")
 async def chat_stream(
     request: ChatRequest,
-    context_builder: ContextBuilder = Depends(get_context_builder)
+    context_builder = Depends(get_context_builder)
 ):
     """
     Send a message to Jarvis and get a streaming response.

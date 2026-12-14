@@ -97,33 +97,9 @@ export default function App() {
     let backendUpLocal = false;
     let lastHealthCheck = Date.now();
 
-    (async () => {
-      try {
-        setApiKey(await invoke("get_api_key"));
-      } catch { /* dev in browser */ }
-
-      try {
-        const cfg = await invoke<HotkeyConfig>("get_hotkey_config");
-        if (cfg) setHotkeyConfig(cfg);
-      } catch { /* dev in browser */ }
-
-      try {
-        const backendErr = await invoke<string | null>("get_backend_status");
-        if (backendErr) showToast(backendErr, 7000);
-      } catch { /* dev in browser */ }
-
-      const urlKey = params.get("key");
-      if (urlKey) setApiKey(urlKey);
-
-      try { await invoke("app_ready"); } catch { /* dev in browser */ }
-      warmBackend();
-      const initialOk = await health();
-      backendUpLocal = initialOk;
-      lastHealthCheck = Date.now();
-      setBackendUp(initialOk);
-    })();
-
     let unlisten: (() => void) | undefined;
+    let disposed = false;
+
     (async () => {
       try {
         unlisten = await listen<string>("mode-changed", (event) => {
@@ -180,12 +156,55 @@ export default function App() {
             clearTimeout(webDebounceRef.current);
           }
           overlayVisible = m !== "hidden";
+          if (m !== "hidden") {
+            requestAnimationFrame(() => {
+              requestAnimationFrame(() => {
+                invoke("reveal_overlay").catch(() => { });
+              });
+            });
+          }
           if (overlayVisible && (!backendUpLocal || Date.now() - lastHealthCheck > 15000)) {
             lastHealthCheck = Date.now();
             health().then((ok) => { backendUpLocal = ok; setBackendUp(ok); });
           }
         });
-      } catch { /* dev in browser */ }
+      } catch {
+        // running outside Tauri in browser
+      }
+
+      if (!disposed) {
+        // Wait for two paint frames so WebView2 composites the transparent pill before revealing
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            invoke("app_ready").catch(() => { });
+          });
+        });
+      }
+
+      const [keyRes, hkRes, errRes] = await Promise.allSettled([
+        invoke<string>("get_api_key"),
+        invoke<HotkeyConfig>("get_hotkey_config"),
+        invoke<string | null>("get_backend_status"),
+      ]);
+
+      if (keyRes.status === "fulfilled" && keyRes.value) setApiKey(keyRes.value);
+      if (hkRes.status === "fulfilled" && hkRes.value) setHotkeyConfig(hkRes.value);
+      if (errRes.status === "fulfilled" && errRes.value) showToast(errRes.value, 7000);
+
+      const urlKey = params.get("key");
+      if (urlKey) setApiKey(urlKey);
+
+      warmBackend();
+      const initialOk = await health();
+      backendUpLocal = initialOk;
+      lastHealthCheck = Date.now();
+      setBackendUp(initialOk);
+      if (!initialOk) {
+        try {
+          const delayedErr = await invoke<string | null>("get_backend_status");
+          if (delayedErr) showToast(delayedErr, 7000);
+        } catch { /* dev in browser */ }
+      }
     })();
 
     inputRef.current?.focus();
@@ -198,6 +217,7 @@ export default function App() {
       setBackendUp(ok);
     }, 15000);
     return () => {
+      disposed = true;
       clearInterval(t);
       if (unlisten) unlisten();
       stopVoiceInput();
@@ -357,36 +377,53 @@ export default function App() {
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
-    // Optimized 65ms debounce for snappy, immediate responsiveness
+    // Optimized 65ms debounce for snappy responsiveness with silent startup retry while backend boots
     webDebounceRef.current = window.setTimeout(async () => {
+      setIsFetchingSuggestions(true);
       try {
-        setIsFetchingSuggestions(true);
-        if (mode === "web") {
-          console.log(`[OMEGA SEARCH] fetching web suggestions for "${clean}" (reqId: ${reqId})...`);
-          const list = await fetchSuggestions(clean, 6, controller.signal);
-          console.log(`[OMEGA SEARCH] web suggestions returned:`, list);
-          if (reqId !== webReqIdRef.current) return;
-          suggestionsCache.current.set(clean.toLowerCase(), list);
-          setWebSuggestions(list);
-          updateInlineSuffix(text, list);
-        } else {
-          console.log(`[OMEGA SEARCH] fetching launcher search for "${clean}" (reqId: ${reqId})...`);
-          const results = await search(clean, "all", controller.signal);
-          console.log(`[OMEGA SEARCH] launcher results returned:`, results);
-          if (reqId !== webReqIdRef.current) return;
-          launcherCache.current.set(clean.toLowerCase(), results);
-          setLauncherResults(results);
-          setInlineSuffix("");
-        }
-      } catch (err) {
-        console.warn(`[OMEGA SEARCH] provider error for "${clean}" (reqId: ${reqId}, current: ${webReqIdRef.current}):`, err);
-        if (reqId === webReqIdRef.current) {
-          if (mode === "web") {
-            setWebSuggestions([]);
-          } else {
-            setLauncherResults([]);
+        const maxAttempts = 8;
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+          if (reqId !== webReqIdRef.current || controller.signal.aborted) return;
+          try {
+            if (mode === "web") {
+              const list = await fetchSuggestions(clean, 6, controller.signal);
+              if (reqId !== webReqIdRef.current) return;
+              suggestionsCache.current.set(clean.toLowerCase(), list);
+              setWebSuggestions(list);
+              updateInlineSuffix(text, list);
+              setBackendUp(true);
+              return;
+            } else {
+              const results = await search(clean, "all", controller.signal);
+              if (reqId !== webReqIdRef.current) return;
+              launcherCache.current.set(clean.toLowerCase(), results);
+              setLauncherResults(results);
+              setInlineSuffix("");
+              setBackendUp(true);
+              return;
+            }
+          } catch (err: any) {
+            if (err?.name === "AbortError" || controller.signal.aborted || reqId !== webReqIdRef.current) {
+              return;
+            }
+            const msg = String(err?.message || err || "");
+            const isConnErr =
+              msg.includes("Failed to fetch") ||
+              msg.includes("NetworkError") ||
+              msg.includes("ECONNREFUSED") ||
+              msg.includes("Load failed");
+            if (!isConnErr || attempt === maxAttempts - 1) {
+              console.warn(`[OMEGA SEARCH] provider error for "${clean}":`, err);
+              if (reqId === webReqIdRef.current) {
+                if (mode === "web") setWebSuggestions([]);
+                else setLauncherResults([]);
+                setInlineSuffix("");
+              }
+              return;
+            }
+            // Wait briefly for backend Stage B startup and retry smoothly
+            await new Promise((res) => setTimeout(res, 250));
           }
-          setInlineSuffix("");
         }
       } finally {
         if (reqId === webReqIdRef.current) {

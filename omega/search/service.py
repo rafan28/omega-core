@@ -30,32 +30,39 @@ logger = setup_logger("omega.search")
 # Cache directory for UWP/Start-Menu app list (refreshed periodically)
 _CACHE_DIR = get_log_dir()
 _START_APPS_CACHE = os.path.abspath(os.path.join(_CACHE_DIR, "start_apps_cache.json"))
+_SEARCH_INDEX_CACHE = os.path.abspath(os.path.join(_CACHE_DIR, "search_index_cache.json"))
 _CACHE_TTL = 3600 * 6  # 6 hours
 
 
-def _resolve_lnk(path):
+def _create_wscript_shell():
+    """Create a thread-local WScript.Shell COM object once for fast batch .lnk resolution."""
+    try:
+        import win32com.client
+        return win32com.client.Dispatch("WScript.Shell")
+    except Exception:
+        try:
+            import comtypes.client
+            import comtypes.client.dynamic
+            return comtypes.client.dynamic.Dispatch("WScript.Shell")
+        except Exception:
+            return None
+
+
+def _resolve_lnk(path, shell=None):
     """Resolve a .lnk shortcut to its target path via COM / WScript.Shell (Windows only).
     COM is imported lazily and never during module import."""
     if not path or not path.lower().endswith(".lnk"):
         return None
     try:
-        import win32com.client
-        shell = win32com.client.Dispatch("WScript.Shell")
-        shortcut = shell.CreateShortcut(path)
+        sh = shell or _create_wscript_shell()
+        if sh is None:
+            return None
+        shortcut = sh.CreateShortcut(path)
         target = shortcut.TargetPath or ""
         icon = shortcut.IconLocation or ""
         return {"target": target, "icon": icon}
     except Exception:
-        try:
-            import comtypes.client
-            import comtypes.client.dynamic
-            shell = comtypes.client.dynamic.Dispatch("WScript.Shell")
-            shortcut = shell.CreateShortcut(path)
-            target = shortcut.TargetPath or ""
-            icon = shortcut.IconLocation or ""
-            return {"target": target, "icon": icon}
-        except Exception:
-            return None
+        return None
 
 
 class SearchService:
@@ -80,27 +87,78 @@ class SearchService:
         self._init_builtins()
         self.installed_apps = list(self.built_in_apps)
 
-        # Quick synchronous initial assembly (instant, <5ms)
-        try:
-            if os.path.exists(_START_APPS_CACHE):
-                with open(_START_APPS_CACHE) as f:
-                    self.uwp_apps = json.load(f)
-        except Exception:
-            pass
+        # Quick synchronous initial assembly (<25ms): load cached index + lightweight workspace list
+        loaded_cache = self._load_index_cache()
+        if not loaded_cache:
+            try:
+                if os.path.exists(_START_APPS_CACHE):
+                    with open(_START_APPS_CACHE, "r", encoding="utf-8") as f:
+                        self.uwp_apps = json.load(f)
+            except Exception:
+                pass
+            try:
+                self._scan_desktop()
+            except Exception:
+                pass
 
         try:
             self._fetch_workspaces()
-            self._scan_recent_files()
-            self._scan_desktop()
         except Exception:
             pass
 
         self._assemble()
 
-        # Background thread refreshes the full index (Start Menu + UWP)
+        # Background thread incrementally refreshes Desktop, Files, Start Menu, Recent & UWP
         self._t = threading.Thread(target=self.scan_all, daemon=True,
                                    name="omega-search-index")
         self._t.start()
+
+    def _load_index_cache(self) -> bool:
+        """Load cached Start Menu, UWP, recent, desktop, and user directory items for instant startup."""
+        try:
+            if not os.path.exists(_SEARCH_INDEX_CACHE):
+                return False
+            with open(_SEARCH_INDEX_CACHE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                return False
+            installed = data.get("installed_apps")
+            if isinstance(installed, list) and installed:
+                self.installed_apps = installed
+            uwp = data.get("uwp_apps")
+            if isinstance(uwp, list):
+                self.uwp_apps = uwp
+            recent = data.get("recent_files")
+            if isinstance(recent, list):
+                self.recent_files = recent
+            desktop = data.get("desktop_items")
+            if isinstance(desktop, list):
+                self.desktop_items = desktop
+            user_dirs = data.get("user_dir_items")
+            if isinstance(user_dirs, list):
+                self.user_dir_items = user_dirs
+            return bool(installed or user_dirs)
+        except Exception:
+            return False
+
+    def _save_index_cache(self):
+        """Atomically persist search index snapshot to disk for instant next launch."""
+        try:
+            os.makedirs(_CACHE_DIR, exist_ok=True)
+            payload = {
+                "built_at": time.time(),
+                "installed_apps": self.installed_apps,
+                "uwp_apps": self.uwp_apps,
+                "recent_files": self.recent_files,
+                "desktop_items": self.desktop_items,
+                "user_dir_items": self.user_dir_items,
+            }
+            tmp_path = f"{_SEARCH_INDEX_CACHE}.{threading.get_ident()}.tmp"
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(payload, f)
+            os.replace(tmp_path, _SEARCH_INDEX_CACHE)
+        except Exception as e:
+            logger.debug(f"Could not save search index cache: {e}")
 
     # ── Built-in catalog (curated, always present) ────────────────
 
@@ -263,17 +321,42 @@ class SearchService:
     # ── Index build ───────────────────────────────────────────────
 
     def scan_all(self):
-        """Full index build: Start Menu, UWP apps, recent files, workspaces, user docs."""
-        self._scan_start_menu()
-        self._scan_uwp_apps()
-        self._scan_recent_files()
-        self._scan_desktop()
-        self._scan_user_directories()
-        self._fetch_workspaces()
-        self._assemble()
-        logger.info(f"Search index built: {len(self.items)} items")
+        """Full incremental index build prioritizing user files & Start Menu apps before slower UWP checks."""
+        coinit = False
+        try:
+            import pythoncom
+            pythoncom.CoInitialize()
+            coinit = True
+        except Exception:
+            pass
 
-    def _scan_start_menu(self):
+        shell = _create_wscript_shell()
+        try:
+            # Stage B1: Fast Desktop + Documents/Downloads + Workspaces (~30ms)
+            self._scan_desktop(shell=shell)
+            self._scan_user_directories()
+            self._fetch_workspaces()
+            self._assemble()
+
+            # Stage B2: Start Menu shortcuts + icons (~350ms)
+            self._scan_start_menu(shell=shell)
+            self._assemble()
+
+            # Stage B3: Recent files + UWP Store apps + persist cache
+            self._scan_recent_files(shell=shell)
+            self._scan_uwp_apps()
+            self._assemble()
+            self._save_index_cache()
+            logger.info(f"Search index built: {len(self.items)} items")
+        finally:
+            if coinit:
+                try:
+                    import pythoncom
+                    pythoncom.CoUninitialize()
+                except Exception:
+                    pass
+
+    def _scan_start_menu(self, shell=None):
         start_dirs = [
             os.path.expandvars(r"%ProgramData%\Microsoft\Windows\Start Menu\Programs"),
             os.path.expandvars(r"%APPDATA%\Microsoft\Windows\Start Menu\Programs"),
@@ -281,6 +364,7 @@ class SearchService:
         apps = {}
         skip_words = ["uninstall", "help", "readme", "documentation",
                       "website", "manual", "license"]
+        local_shell = shell or _create_wscript_shell()
 
         for s_dir in start_dirs:
             if not os.path.isdir(s_dir):
@@ -299,7 +383,7 @@ class SearchService:
                         continue
 
                     # Resolve the real target (fixes icons + dedup by target)
-                    info = _resolve_lnk(full)
+                    info = _resolve_lnk(full, shell=local_shell)
                     target = (info or {}).get("target", "")
 
                     from omega.computer.icons import get_icon_data_url
@@ -367,9 +451,10 @@ class SearchService:
             logger.debug(f"UWP scan skipped: {e}")
             self.uwp_apps = []
 
-    def _scan_recent_files(self):
+    def _scan_recent_files(self, shell=None):
         recent = os.path.expandvars(r"%APPDATA%\Microsoft\Windows\Recent")
         out = []
+        local_shell = shell or _create_wscript_shell()
         if os.path.isdir(recent):
             try:
                 for f in sorted(os.listdir(recent), key=lambda x: -os.path.getmtime(os.path.join(recent, x)))[:150]:
@@ -377,7 +462,7 @@ class SearchService:
                         continue
                     name = f[:-4]
                     p = os.path.normpath(os.path.join(recent, f))
-                    info = _resolve_lnk(p)
+                    info = _resolve_lnk(p, shell=local_shell)
                     target = (info or {}).get("target", "")
 
                     # If target is resolved, verify it exists on disk. Skip stale shortcuts.
@@ -405,9 +490,10 @@ class SearchService:
                 logger.debug(f"Recent scan skipped: {e}")
         self.recent_files = out
 
-    def _scan_desktop(self):
+    def _scan_desktop(self, shell=None):
         desktop = os.path.normpath(os.path.expanduser("~/Desktop"))
         out = []
+        local_shell = shell or _create_wscript_shell()
         if os.path.isdir(desktop):
             try:
                 for f in os.listdir(desktop):
@@ -417,7 +503,7 @@ class SearchService:
                     is_dir = os.path.isdir(p)
                     actual_path = p
                     if p.lower().endswith(".lnk"):
-                        info = _resolve_lnk(p)
+                        info = _resolve_lnk(p, shell=local_shell)
                         if info and info.get("target") and os.path.exists(info["target"]):
                             actual_path = os.path.normpath(info["target"])
                             is_dir = os.path.isdir(actual_path)
@@ -503,7 +589,7 @@ class SearchService:
     def _fetch_workspaces(self):
         try:
             from jarvis.workspaces import WorkspaceManager
-            data = WorkspaceManager().list_workspaces()
+            data = WorkspaceManager(seed_defaults=False).list_workspaces()
         except Exception as e:
             logger.error(f"Failed to fetch workspaces from database: {e}")
             data = []

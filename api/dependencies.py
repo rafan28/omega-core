@@ -1,66 +1,67 @@
 """
 Dependency injection for FastAPI routes.
 
-Each function returns the shared component instance from api/main.py.
-Routes use these via FastAPI's Depends() system.
+Each function returns the shared component instance from api/main.py,
+triggering thread-safe on-demand initialization if a route is hit before
+background startup stages finish.
 """
 
 
 def get_memory():
     """Get the shared Memory instance."""
-    from api.main import memory
-    return memory
+    import api.main as api_main
+    return api_main.memory if api_main.memory is not None else api_main.ensure_memory()
 
 
 def get_pipeline():
     """Get the shared EmbeddingPipeline instance."""
-    from api.main import pipeline
-    return pipeline
+    import api.main as api_main
+    return api_main.pipeline if api_main.pipeline is not None else api_main.ensure_pipeline()
 
 
 def get_context_builder():
     """Get the shared ContextBuilder instance."""
-    from api.main import context_builder
-    return context_builder
+    import api.main as api_main
+    return api_main.context_builder if api_main.context_builder is not None else api_main.ensure_context_builder()
 
 
 def get_summarizer():
     """Get the shared DailySummarizer instance."""
-    from api.main import summarizer
-    return summarizer
+    import api.main as api_main
+    return api_main.summarizer if api_main.summarizer is not None else api_main.ensure_summarizer()
 
 
 def get_tracker():
     """Get the shared ActivityTracker instance."""
-    from api.main import tracker
-    return tracker
+    import api.main as api_main
+    return api_main.tracker if api_main.tracker is not None else api_main.ensure_tracker()
 
 
 def get_project_manager():
     """Get the shared ProjectManager instance."""
-    from api.main import project_manager
-    return project_manager
+    import api.main as api_main
+    return api_main.project_manager if api_main.project_manager is not None else api_main.ensure_project_manager()
 
 
 def get_workspace_manager():
     """Get the shared WorkspaceManager instance."""
-    from api.main import workspace_manager
-    return workspace_manager
+    import api.main as api_main
+    return api_main.workspace_manager if api_main.workspace_manager is not None else api_main.ensure_workspace_manager()
 
 
 def get_dispatcher():
     """Get the shared ActionDispatcher instance."""
-    from api.main import dispatcher
-    return dispatcher
+    import api.main as api_main
+    return api_main.dispatcher if api_main.dispatcher is not None else api_main.ensure_dispatcher()
 
 
 def get_privacy_manager():
     """Get the shared PrivacyManager instance."""
-    from api.main import privacy_manager
-    return privacy_manager
+    import api.main as api_main
+    return api_main.privacy_manager if api_main.privacy_manager is not None else api_main.ensure_privacy_manager()
 
 
 def get_retention():
     """Get the shared MemoryRetention instance."""
-    from api.main import retention
-    return retention
+    import api.main as api_main
+    return api_main.retention if api_main.retention is not None else api_main.ensure_retention()

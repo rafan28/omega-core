@@ -55,14 +55,14 @@ class LaunchItemRequest(BaseModel):
 
 
 @router.get("/ai/status")
-async def get_ai_status():
+def get_ai_status():
     """Detect whether Ollama is installed, running, and has the configured model."""
     from omega.ai.ollama_status import check_ollama_status
     return check_ollama_status(timeout=1.0)
 
 
 @router.get("/search")
-async def search(q: str = "", cat: str = "all", request: Request = None):
+def search(q: str = "", cat: str = "all", request: Request = None):
     """Ranked desktop search across apps, files, commands, workspaces."""
     svc = _svc(request)
     try:
@@ -73,7 +73,7 @@ async def search(q: str = "", cat: str = "all", request: Request = None):
 
 
 @router.get("/suggestions")
-async def get_suggestions(q: str = "", limit: int = 6, request: Request = None):
+def get_suggestions(q: str = "", limit: int = 6, request: Request = None):
     """
     Real-time autocomplete suggestions for Web Search & Omnibox.
     Dispatches to UnifiedWebSuggestionProvider (browser history + bookmarks + apps + Google suggestions).
@@ -94,7 +94,7 @@ async def get_suggestions(q: str = "", limit: int = 6, request: Request = None):
 
 
 @router.get("/icon")
-async def get_app_icon(path: str = ""):
+def get_app_icon(path: str = ""):
     """Retrieve raw PNG icon for an executable, shortcut, or shell target."""
     if not path:
         raise HTTPException(status_code=400, detail="Missing path parameter")
@@ -157,7 +157,7 @@ async def execute(req: ExecuteRequest, request: Request):
 
 
 @router.post("/launch")
-async def launch(req: LaunchItemRequest, request: Request):
+def launch(req: LaunchItemRequest, request: Request):
     """
     Execute a search-result item (launcher entry point).
     type 'ai' returns {kind: "ai"} so the UI switches to chat mode.
@@ -167,7 +167,7 @@ async def launch(req: LaunchItemRequest, request: Request):
 
 
 @router.get("/history")
-async def history(limit: int = 50, request: Request = None):
+def history(limit: int = 50, request: Request = None):
     svc = _svc(request)
     return {"history": svc.history_recent(limit=limit)}
 

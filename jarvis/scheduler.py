@@ -8,7 +8,6 @@ Uses APScheduler to run background jobs:
 - Weekly summary generation (default: Sunday 3 AM)
 """
 
-from apscheduler.schedulers.background import BackgroundScheduler
 from datetime import datetime
 
 
@@ -16,6 +15,7 @@ class JarvisScheduler:
     """Manages all background scheduled jobs for Jarvis."""
 
     def __init__(self):
+        from apscheduler.schedulers.background import BackgroundScheduler
         self.scheduler = BackgroundScheduler()
         self._jobs = []
 
