@@ -52,9 +52,6 @@ Stream structured summaries, key findings, concept explanations, and contextual 
 
 <img src="assets/screenshots/06-document-analysis.webp.png" alt="Omega Document Analysis view summarizing a presentation file" width="760" />
 
-#### Remaining Screenshots Still Needed
-- **Workspace Editor:** Add a capture showing workspace editing (app launch arguments, working directories, and window arrangement).
-- **Browser Tab Restoration:** Add a capture showing saved tabs restored in Microsoft Edge or Google Chrome.
 
 ---
 
