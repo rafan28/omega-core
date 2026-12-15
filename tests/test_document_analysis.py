@@ -13,10 +13,11 @@ from fastapi.testclient import TestClient
 
 from omega.document.extractor import DocumentExtractor, DocumentExtractionError
 from omega.document.analyst import DocumentAnalyst, CachedDocument
+from jarvis.config import get
 from api.main import app
 
 client = TestClient(app)
-API_HEADERS = {"X-API-Key": "jarvis-dev-key-change-in-production"}
+API_HEADERS = {"X-API-Key": get("api_key", "")}
 
 
 @pytest.fixture

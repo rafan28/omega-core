@@ -23,10 +23,10 @@ def client():
             "seconds_on_window": 60
         }
         mock_pipeline.return_value.embedder.get_index_size.return_value = 10
-        mock_middleware_get.return_value = None  # Disable API key auth
+        mock_middleware_get.return_value = "test-api-key"
 
         from api.main import app
-        with TestClient(app) as c:
+        with TestClient(app, headers={"X-API-Key": "test-api-key"}) as c:
             yield c
 
 

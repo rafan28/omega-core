@@ -45,7 +45,9 @@ def test_client():
     shutil.rmtree(temp_dir, ignore_errors=True)
 
 
-HEADERS = {"X-API-Key": "jarvis-dev-key-change-in-production"}
+from jarvis.config import get
+
+HEADERS = {"X-API-Key": get("api_key", "")}
 
 
 class TestRootEndpoints:

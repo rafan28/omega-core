@@ -1054,7 +1054,7 @@ class JarvisOverlay(QWidget):
     def __init__(self):
         super().__init__()
         self.api_url = "http://127.0.0.1:8000"
-        self.api_key = get("api_key", "jarvis-dev-key-change-in-production")
+        self.api_key = get("api_key", "")
         self.stream_worker = None
         self.ai_mode   = False
         self._hiding   = False

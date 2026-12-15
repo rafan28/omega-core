@@ -1,12 +1,14 @@
-from fastapi import Request, HTTPException
+import hmac
+from fastapi import Request
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
-from jarvis.config import get
+from jarvis.config import get, is_placeholder_api_key
+
 
 class APIKeyMiddleware(BaseHTTPMiddleware):
     """
-    Simple API key authentication middleware.
-    Checks for X-API-Key header on all requests except /docs and /health.
+    API key authentication middleware.
+    Enforces X-API-Key header on all non-exempt endpoints (fail-closed).
     """
 
     EXEMPT_PATHS = {"/", "/docs", "/health", "/openapi.json", "/redoc"}
@@ -30,13 +32,16 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
 
         api_key = get("api_key", None)
 
-        # If no API key configured, allow all requests
-        if not api_key:
-            return await call_next(request)
+        # Fail closed if no valid non-placeholder API key is available
+        if is_placeholder_api_key(api_key):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Invalid or missing API key"}
+            )
 
-        # Check the header
-        provided_key = request.headers.get("X-API-Key")
-        if provided_key != api_key:
+        # Constant-time header comparison
+        provided_key = request.headers.get("X-API-Key") or ""
+        if not hmac.compare_digest(provided_key, api_key):
             return JSONResponse(
                 status_code=401,
                 content={"detail": "Invalid or missing API key"}

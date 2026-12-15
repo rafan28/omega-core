@@ -8,8 +8,10 @@ import json
 import requests
 import time
 
+from jarvis.config import get
+
 BASE_URL = "http://127.0.0.1:8000"
-HEADERS = {"X-API-Key": "jarvis-dev-key-change-in-production", "Content-Type": "application/json"}
+HEADERS = {"X-API-Key": get("api_key", ""), "Content-Type": "application/json"}
 
 print("=================================================================")
 print("OMEGA AI CONTEXTUAL FILE ANALYSIS - REAL DESKTOP VALIDATION")

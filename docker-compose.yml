@@ -8,7 +8,7 @@ services:
       - ./jarvis_memory.db:/app/jarvis_memory.db
       - ./embeddings:/app/embeddings
     environment:
-      - JARVIS_API_KEY=${JARVIS_API_KEY:-jarvis-dev-key-change-in-production}
+      - JARVIS_API_KEY=${JARVIS_API_KEY:-}
       - JARVIS_MODEL=${JARVIS_MODEL:-llama3.2}
       - JARVIS_MAX_CONTEXT_TOKENS=${JARVIS_MAX_CONTEXT_TOKENS:-2048}
     restart: unless-stopped

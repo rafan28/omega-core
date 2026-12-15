@@ -32,10 +32,11 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 from jarvis.memory import Memory
 from jarvis.workspaces import WorkspaceManager
+from jarvis.config import get
 from api.main import app
 
 
-AUTH_HEADERS = {"X-API-Key": "jarvis-dev-key-change-in-production"}
+AUTH_HEADERS = {"X-API-Key": get("api_key", "")}
 
 
 @pytest.fixture

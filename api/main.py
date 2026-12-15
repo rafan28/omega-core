@@ -295,14 +295,24 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# Allow requests from any origin (needed for overlay UI)
+ALLOWED_CORS_ORIGINS = [
+    "http://tauri.localhost",
+    "https://tauri.localhost",
+    "tauri://localhost",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://127.0.0.1:8000",
+    "http://localhost:8000",
+]
+
+# Restrict cross-origin access strictly to Omega's Tauri shell and local dev/API origins
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-    expose_headers=["*"],
+    allow_origins=ALLOWED_CORS_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
+    allow_headers=["Content-Type", "X-API-Key", "X-Request-ID"],
+    expose_headers=["X-Request-ID"],
 )
 app.add_middleware(APIKeyMiddleware)
 app.add_middleware(RequestLoggingMiddleware)

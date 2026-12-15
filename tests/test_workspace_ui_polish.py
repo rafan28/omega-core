@@ -144,6 +144,7 @@ def test_backend_workspace_api_still_functional(tmp_path):
     sys.path.insert(0, str(ROOT_DIR))
     from jarvis.memory import Memory
     from jarvis.workspaces import WorkspaceManager
+    from jarvis.config import get
     from api.main import app
     from api.dependencies import get_workspace_manager
 
@@ -152,7 +153,7 @@ def test_backend_workspace_api_still_functional(tmp_path):
     isolated_wm = WorkspaceManager(memory=isolated_memory)
     app.dependency_overrides[get_workspace_manager] = lambda: isolated_wm
 
-    client = TestClient(app, headers={"X-API-Key": "jarvis-dev-key-change-in-production"})
+    client = TestClient(app, headers={"X-API-Key": get("api_key", "")})
     try:
         r = client.get("/workspaces/")
         assert r.status_code == 200

@@ -22,6 +22,10 @@ dist_backend/
 build_pyinstaller/
 build_staging/
 omega-backend.spec
+*.spec
 dist/assets/
 logs/start_apps_cache.json
+debug.log
 .freebuff/
+.vscode/
+.agent/

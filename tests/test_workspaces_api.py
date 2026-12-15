@@ -28,11 +28,11 @@ def client():
          patch("api.main.get") as mock_get, \
          patch("api.middleware.get") as mock_middleware_get:
 
-        mock_get.return_value = None  # No API key = skip auth
-        mock_middleware_get.return_value = None  # Also disable in middleware
+        mock_get.return_value = "test-api-key"
+        mock_middleware_get.return_value = "test-api-key"
 
         from api.main import app
-        client = TestClient(app)
+        client = TestClient(app, headers={"X-API-Key": "test-api-key"})
         yield client
 
 

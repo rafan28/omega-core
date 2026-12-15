@@ -1,14 +1,40 @@
+import { invoke } from "@tauri-apps/api/core";
 import type { SearchItem, LaunchResult, PlanResponse, ExecuteResponse, WebSuggestion, DocumentInfo, ActiveFileContext } from "./types";
 
 const BASE = "http://127.0.0.1:8000";
-let apiKey = "jarvis-dev-key-change-in-production";
+let apiKey = "";
+let apiKeyPromise: Promise<string> | null = null;
 
 export function setApiKey(key: string) {
-  if (key) apiKey = key;
+  if (key) {
+    apiKey = key;
+  }
 }
 
-function headers(): Record<string, string> {
-  return { "Content-Type": "application/json", "X-API-Key": apiKey };
+async function ensureApiKey(): Promise<string> {
+  if (apiKey) return apiKey;
+  if (!apiKeyPromise) {
+    apiKeyPromise = (async () => {
+      try {
+        const k = await invoke<string>("get_api_key");
+        if (k) {
+          apiKey = k;
+          return k;
+        }
+      } catch {
+        // Running outside Tauri (e.g. plain Vite browser dev)
+      }
+      return apiKey;
+    })().finally(() => {
+      apiKeyPromise = null;
+    });
+  }
+  return apiKeyPromise;
+}
+
+async function headers(): Promise<Record<string, string>> {
+  const key = await ensureApiKey();
+  return { "Content-Type": "application/json", "X-API-Key": key };
 }
 
 async function handle<T>(res: Response): Promise<T> {
@@ -46,7 +72,7 @@ export async function warmBackend(): Promise<void> {
 export async function routeQuery(text: string, signal?: AbortSignal): Promise<string> {
   const r = await fetch(`${BASE}/omega/router`, {
     method: "POST",
-    headers: headers(),
+    headers: await headers(),
     body: JSON.stringify({ text }),
     signal: signal ?? AbortSignal.timeout(3000),
   });
@@ -57,7 +83,7 @@ export async function routeQuery(text: string, signal?: AbortSignal): Promise<st
 export async function search(q: string, cat = "all", signal?: AbortSignal): Promise<SearchItem[]> {
   const r = await fetch(
     `${BASE}/omega/search?q=${encodeURIComponent(q)}&cat=${encodeURIComponent(cat)}`,
-    { headers: headers(), signal: signal ?? AbortSignal.timeout(10000) },
+    { headers: await headers(), signal: signal ?? AbortSignal.timeout(10000) },
   );
   const data = await handle<{ results: SearchItem[] }>(r);
   return data.results;
@@ -67,7 +93,7 @@ export async function fetchSuggestions(q: string, limit = 6, signal?: AbortSigna
   try {
     const r = await fetch(
       `${BASE}/omega/suggestions?q=${encodeURIComponent(q)}&limit=${limit}`,
-      { headers: headers(), signal: signal ?? AbortSignal.timeout(3000) },
+      { headers: await headers(), signal: signal ?? AbortSignal.timeout(3000) },
     );
     if (!r.ok) return [];
     const data = await r.json();
@@ -100,7 +126,7 @@ export async function fetchSuggestions(q: string, limit = 6, signal?: AbortSigna
 export async function launchItem(item: SearchItem): Promise<LaunchResult> {
   const r = await fetch(`${BASE}/omega/launch`, {
     method: "POST",
-    headers: headers(),
+    headers: await headers(),
     body: JSON.stringify(item),
     signal: AbortSignal.timeout(10000),
   });
@@ -110,7 +136,7 @@ export async function launchItem(item: SearchItem): Promise<LaunchResult> {
 export async function planAction(text: string): Promise<PlanResponse> {
   const r = await fetch(`${BASE}/omega/plan`, {
     method: "POST",
-    headers: headers(),
+    headers: await headers(),
     body: JSON.stringify({ text }),
     signal: AbortSignal.timeout(20000),
   });
@@ -120,7 +146,7 @@ export async function planAction(text: string): Promise<PlanResponse> {
 export async function executeAction(text: string, confirmed: boolean): Promise<ExecuteResponse> {
   const r = await fetch(`${BASE}/omega/execute`, {
     method: "POST",
-    headers: headers(),
+    headers: await headers(),
     body: JSON.stringify({ text, confirmed }),
     signal: AbortSignal.timeout(60000),
   });
@@ -130,7 +156,7 @@ export async function executeAction(text: string, confirmed: boolean): Promise<E
 export async function fetchContext(): Promise<string> {
   try {
     const r = await fetch(`${BASE}/context`, {
-      headers: headers(),
+      headers: await headers(),
       signal: AbortSignal.timeout(4000),
     });
     const data = await handle<{ context?: string }>(r);
@@ -151,7 +177,7 @@ export async function streamChat(
 ): Promise<string> {
   const res = await fetch(`${BASE}/chat/stream`, {
     method: "POST",
-    headers: headers(),
+    headers: await headers(),
     body: JSON.stringify({ message, use_context: true }),
     signal: AbortSignal.timeout(120000),
   });
@@ -199,7 +225,7 @@ export async function streamDocumentAnalysis(
 ): Promise<string> {
   const res = await fetch(`${BASE}/omega/document/stream`, {
     method: "POST",
-    headers: headers(),
+    headers: await headers(),
     body: JSON.stringify({ path, action, query, history }),
     signal: AbortSignal.timeout(180000),
   });
@@ -256,7 +282,7 @@ export async function streamDocumentAnalysis(
 export async function pickNativeFile(): Promise<{ cancelled: boolean; path: string; name: string; ext?: string; size_bytes?: number }> {
   const r = await fetch(`${BASE}/omega/document/pick`, {
     method: "POST",
-    headers: headers(),
+    headers: await headers(),
     signal: AbortSignal.timeout(120000),
   });
   return handle(r);
@@ -264,7 +290,7 @@ export async function pickNativeFile(): Promise<{ cancelled: boolean; path: stri
 
 export async function fetchDocumentInfo(path: string): Promise<DocumentInfo> {
   const r = await fetch(`${BASE}/omega/document/info?path=${encodeURIComponent(path)}`, {
-    headers: headers(),
+    headers: await headers(),
     signal: AbortSignal.timeout(10000),
   });
   return handle<DocumentInfo>(r);
@@ -273,7 +299,7 @@ export async function fetchDocumentInfo(path: string): Promise<DocumentInfo> {
 export async function fetchRecentDocuments(): Promise<Array<{ path: string; name: string; ext: string; size_bytes: number }>> {
   try {
     const r = await fetch(`${BASE}/omega/document/recent?limit=8`, {
-      headers: headers(),
+      headers: await headers(),
       signal: AbortSignal.timeout(5000),
     });
     const data = await handle<{ documents: Array<{ path: string; name: string; ext: string; size_bytes: number }> }>(r);
@@ -353,7 +379,7 @@ export interface DesktopWindowItem {
 
 export async function listWorkspacesApi(): Promise<{ workspaces: WorkspaceSummary[]; total: number }> {
   const r = await fetch(`${BASE}/workspaces/`, {
-    headers: headers(),
+    headers: await headers(),
     signal: AbortSignal.timeout(6000),
   });
   return handle(r);
@@ -361,7 +387,7 @@ export async function listWorkspacesApi(): Promise<{ workspaces: WorkspaceSummar
 
 export async function getWorkspaceDetailsApi(name: string): Promise<WorkspaceDetail> {
   const r = await fetch(`${BASE}/workspaces/${encodeURIComponent(name)}`, {
-    headers: headers(),
+    headers: await headers(),
     signal: AbortSignal.timeout(6000),
   });
   return handle<WorkspaceDetail>(r);
@@ -369,7 +395,7 @@ export async function getWorkspaceDetailsApi(name: string): Promise<WorkspaceDet
 
 export async function fetchDesktopStateApi(): Promise<{ windows: DesktopWindowItem[]; total: number }> {
   const r = await fetch(`${BASE}/workspaces/desktop-state`, {
-    headers: headers(),
+    headers: await headers(),
     signal: AbortSignal.timeout(6000),
   });
   return handle(r);
@@ -384,7 +410,7 @@ export async function captureWorkspaceApi(
 ): Promise<any> {
   const r = await fetch(`${BASE}/workspaces/capture`, {
     method: "POST",
-    headers: headers(),
+    headers: await headers(),
     body: JSON.stringify({ name, description, category, windows, overwrite }),
     signal: AbortSignal.timeout(12000),
   });
@@ -399,7 +425,7 @@ export async function createWorkspaceApi(
 ): Promise<any> {
   const r = await fetch(`${BASE}/workspaces/`, {
     method: "POST",
-    headers: headers(),
+    headers: await headers(),
     body: JSON.stringify({ name, description, category, apps }),
     signal: AbortSignal.timeout(12000),
   });
@@ -417,7 +443,7 @@ export async function editWorkspaceApi(
 ): Promise<any> {
   const r = await fetch(`${BASE}/workspaces/${encodeURIComponent(name)}`, {
     method: "PUT",
-    headers: headers(),
+    headers: await headers(),
     body: JSON.stringify(data),
     signal: AbortSignal.timeout(12000),
   });
@@ -427,7 +453,7 @@ export async function editWorkspaceApi(
 export async function deleteWorkspaceApi(name: string): Promise<any> {
   const r = await fetch(`${BASE}/workspaces/${encodeURIComponent(name)}`, {
     method: "DELETE",
-    headers: headers(),
+    headers: await headers(),
     signal: AbortSignal.timeout(6000),
   });
   return handle(r);
@@ -436,7 +462,7 @@ export async function deleteWorkspaceApi(name: string): Promise<any> {
 export async function duplicateWorkspaceApi(name: string, new_name: string): Promise<any> {
   const r = await fetch(`${BASE}/workspaces/${encodeURIComponent(name)}/duplicate`, {
     method: "POST",
-    headers: headers(),
+    headers: await headers(),
     body: JSON.stringify({ new_name }),
     signal: AbortSignal.timeout(12000),
   });
@@ -446,7 +472,7 @@ export async function duplicateWorkspaceApi(name: string, new_name: string): Pro
 export async function restoreWorkspaceApi(name: string): Promise<any> {
   const r = await fetch(`${BASE}/workspaces/${encodeURIComponent(name)}/restore`, {
     method: "POST",
-    headers: headers(),
+    headers: await headers(),
     signal: AbortSignal.timeout(20000),
   });
   return handle(r);
@@ -466,7 +492,7 @@ export interface OllamaStatus {
 export async function fetchOllamaStatus(): Promise<OllamaStatus | null> {
   try {
     const r = await fetch(`${BASE}/omega/ai/status`, {
-      headers: headers(),
+      headers: await headers(),
       signal: AbortSignal.timeout(2000),
     });
     if (!r.ok) return null;
