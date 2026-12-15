@@ -3,7 +3,7 @@
 **Your desktop. Your workflow. One launcher.**
 
 [![OS](https://img.shields.io/badge/OS-Windows%2010%20%7C%2011%20(x64)-0078D4.svg)](https://www.microsoft.com/windows)
-[![Release](https://img.shields.io/badge/Version-2.0.0--rc%20(Pre--Release)-orange.svg)](https://github.com/rafan28/omega-core/releases)
+[![Release](https://img.shields.io/badge/Version-2.0.0%20(Public%20Beta)-orange.svg)](https://github.com/rafan28/omega-core/releases/latest)
 [![Shell](https://img.shields.io/badge/Shell-Tauri%202%20%2B%20React-FFC131.svg)](https://tauri.app/)
 [![Backend](https://img.shields.io/badge/Backend-FastAPI%20%2B%20SQLite-009688.svg)](https://fastapi.dev/)
 [![Local AI](https://img.shields.io/badge/Local%20AI-Ollama-black.svg)](https://ollama.com/)
@@ -16,7 +16,7 @@ Omega is a local-first Windows desktop assistant that brings application and fil
 The packaged Windows installer bundles the Tauri desktop shell, local FastAPI backend (`omega-backend.exe`), and `all-MiniLM-L6-v2` embeddings so everyday launcher, search, and workspace workflows work without installing Python or Node.js. Document analysis and AI chat connect to an optional local Ollama instance on your machine.
 
 > [!NOTE]
-> **Release Status:** Omega `v2.0.0` is a **pre-public release candidate / early beta** for **Windows 10 & 11 (x64)**. Repository links and release URLs are prepared ahead of public visibility.
+> **Release Status:** Omega `v2.0.0` (**First Public Beta**) is now publicly released for **Windows 10 & 11 (x64)** on [GitHub Releases](https://github.com/rafan28/omega-core/releases/latest).
 
 ---
 
@@ -98,10 +98,10 @@ Omega ships as a standalone Windows desktop installer. Everyday users do **not**
 - **Ollama (Optional):** Required **only** for document analysis (`Analyze`) and local AI chat. Universal Search, Google Search, Workspaces, and browser tab restoration all work without Ollama.
 
 ### Download and Installation
-> **Availability Note:** A public GitHub Release is not live yet while the repository prepares for public beta. Once published, the installer will be available on the [GitHub Releases](https://github.com/rafan28/omega-core/releases) page.
+> **Latest Release:** Omega `v2.0.0` is live on [GitHub Releases](https://github.com/rafan28/omega-core/releases/latest) (`https://github.com/rafan28/omega-core/releases/latest`).
 
-1. Download **`Omega_2.0.0_x64-setup.exe`** from the GitHub Releases page once published.
-2. Double-click **`Omega_2.0.0_x64-setup.exe`** to start the Windows NSIS setup wizard. *(If Windows SmartScreen displays an "Unknown publisher" prompt for an unsigned pre-release binary, click **More info** → **Run anyway** only if downloaded from the official repository Releases page.)*
+1. Download **[`Omega_2.0.0_x64-setup.exe`](https://github.com/rafan28/omega-core/releases/download/v2.0.0/Omega_2.0.0_x64-setup.exe)** from [GitHub Releases](https://github.com/rafan28/omega-core/releases/latest).
+2. Double-click **`Omega_2.0.0_x64-setup.exe`** to start the Windows NSIS setup wizard. *(If Windows SmartScreen displays an "Unknown publisher" prompt for an unsigned public beta binary, click **More info** → **Run anyway** only if downloaded from [https://github.com/rafan28/omega-core/releases/latest](https://github.com/rafan28/omega-core/releases/latest).)*
 3. Follow the prompts to install. Omega installs per-user into **`%LOCALAPPDATA%\Omega`** and does **not** require Administrator privileges.
 4. If Edge WebView2 Runtime is missing on your PC, allow the installer to fetch and install the WebView2 bootstrapper when prompted.
 5. After setup finishes, launch **Omega** from the Start Menu or Desktop shortcut.
