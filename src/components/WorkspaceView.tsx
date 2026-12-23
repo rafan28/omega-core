@@ -2,11 +2,20 @@ import React, { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { confirm as tauriConfirm } from "@tauri-apps/plugin-dialog";
 import {
-  IconScreenShare,
+  IconDeviceDesktop,
   IconPlayerPlay,
   IconPencil,
   IconCopy,
   IconTrash,
+  IconPlus,
+  IconArrowLeft,
+  IconChevronUp,
+  IconChevronDown,
+  IconRefresh,
+  IconStack2,
+  IconCheck,
+  IconAlertTriangle,
+  IconX,
 } from "@tabler/icons-react";
 import {
   listWorkspacesApi,
@@ -545,48 +554,53 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
       {/* ─── HEADER BAR ─── */}
       <div className="omega-ws-header">
         <div className="omega-ws-header-left">
+          {view !== "list" && (
+            <button
+              type="button"
+              className="omega-ws-back-btn"
+              onClick={() => setView("list")}
+              title="Back to workspaces"
+            >
+              <IconArrowLeft size={15} stroke={1.7} />
+            </button>
+          )}
           <span className="omega-ws-title">
             {view === "list" && "Workspaces"}
-            {view === "preview" && "Save Desktop State"}
-            {view === "editor" && (isEditingExisting ? `Edit Workspace: ${editOriginalName}` : "Create Workspace")}
-            {view === "progress" && `Restoring ${progressWs}`}
+            {view === "preview" && "Capture desktop"}
+            {view === "editor" && (isEditingExisting ? `Edit ${editOriginalName}` : "New workspace")}
+            {view === "progress" && `Restore ${progressWs}`}
           </span>
+          {view === "list" && workspaces.length > 0 && (
+            <span className="omega-ws-count">{workspaces.length}</span>
+          )}
         </div>
         <div className="omega-ws-header-actions">
           {view === "list" && (
             <>
               <button
                 type="button"
-                className="omega-ws-btn omega-ws-btn--capture"
+                className="omega-ws-btn omega-ws-btn--secondary"
                 onClick={() => {
                   setCaptureName("");
                   setCaptureDesc("");
                   setCaptureCategory("");
                   setView("preview");
                 }}
-                title="Capture open desktop windows into a new profile"
+                title="Capture open desktop windows into a new workspace"
               >
-                <IconScreenShare size={14} stroke={1.8} className="omega-ws-btn-icon" />
-                <span>Capture Desktop</span>
+                <IconDeviceDesktop size={14} stroke={1.7} />
+                <span>Capture desktop</span>
               </button>
               <button
                 type="button"
                 className="omega-ws-btn omega-ws-btn--primary"
                 onClick={handleStartCreate}
-                title="Create a new workspace profile manually"
+                title="Create a workspace manually"
               >
-                + New Profile
+                <IconPlus size={14} stroke={1.8} />
+                <span>New workspace</span>
               </button>
             </>
-          )}
-          {view !== "list" && (
-            <button
-              type="button"
-              className="omega-ws-btn omega-ws-btn--ghost"
-              onClick={() => setView("list")}
-            >
-              ← Back to List
-            </button>
           )}
           <button
             type="button"
@@ -594,7 +608,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
             onClick={onClose}
             title="Close (Esc)"
           >
-            ✕
+            <IconX size={15} stroke={1.7} />
           </button>
         </div>
       </div>
@@ -605,30 +619,33 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
           {loadingList ? (
             <div className="omega-ws-loading">
               <div className="omega-btn-spinner" />
-              <span>Loading saved workspaces...</span>
+              <span>Loading workspaces</span>
             </div>
           ) : workspaces.length === 0 ? (
             <div className="omega-ws-empty">
-              <div className="omega-ws-empty-icon">📂</div>
-              <div className="omega-ws-empty-title">No Saved Workspaces Yet</div>
+              <div className="omega-ws-empty-icon">
+                <IconStack2 size={17} stroke={1.7} />
+              </div>
+              <div className="omega-ws-empty-title">No workspaces yet</div>
               <div className="omega-ws-empty-sub">
-                Capture your current desktop state or create a custom profile.
+                Capture your open windows into a workspace, then restore the same layout later.
               </div>
               <div className="omega-ws-empty-actions">
                 <button
                   type="button"
-                  className="omega-ws-btn omega-ws-btn--capture"
+                  className="omega-ws-btn omega-ws-btn--primary"
                   onClick={() => setView("preview")}
                 >
-                  <IconScreenShare size={14} stroke={1.8} className="omega-ws-btn-icon" />
-                  <span>Capture Current Desktop</span>
+                  <IconDeviceDesktop size={14} stroke={1.7} />
+                  <span>Capture desktop</span>
                 </button>
                 <button
                   type="button"
                   className="omega-ws-btn omega-ws-btn--secondary"
                   onClick={handleStartCreate}
                 >
-                  + Create Workspace
+                  <IconPlus size={14} stroke={1.8} />
+                  <span>New workspace</span>
                 </button>
               </div>
             </div>
@@ -636,16 +653,20 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
             <div className="omega-ws-cards-list">
               {workspaces.map((ws) => {
                 const isPreconfigured = ["coding", "study", "gaming"].includes(ws.name.toLowerCase());
+                const missingCount = ws.missing_apps?.length || 1;
                 return (
                   <div key={ws.name} className="omega-ws-card">
                     <div className="omega-ws-card-main">
                       <div className="omega-ws-card-top">
                         <span className="omega-ws-card-name">{ws.name}</span>
-                        {isPreconfigured && (
-                          <span className="omega-ws-badge omega-ws-badge--system">System</span>
-                        )}
+                        <span className="omega-ws-card-count">
+                          {ws.app_count} app{ws.app_count === 1 ? "" : "s"}
+                        </span>
                         {ws.category && (
-                          <span className="omega-ws-badge omega-ws-badge--category">{ws.category}</span>
+                          <span className="omega-ws-badge">{ws.category}</span>
+                        )}
+                        {isPreconfigured && (
+                          <span className="omega-ws-badge">System</span>
                         )}
                         <span
                           className={`omega-ws-badge ${
@@ -653,11 +674,8 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                           }`}
                         >
                           {ws.is_restorable
-                            ? "✓ Restorable"
-                            : `⚠ Missing ${ws.missing_apps?.length || 1} app(s)`}
-                        </span>
-                        <span className="omega-ws-card-count">
-                          {ws.app_count} app{ws.app_count === 1 ? "" : "s"}
+                            ? "Restorable"
+                            : `Missing ${missingCount} app${missingCount === 1 ? "" : "s"}`}
                         </span>
                       </div>
 
@@ -667,17 +685,19 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
 
                       {!ws.is_restorable && ws.missing_apps && ws.missing_apps.length > 0 && (
                         <div className="omega-ws-card-missing">
-                          Missing targets: {ws.missing_apps.join(", ")}
+                          Missing: {ws.missing_apps.join(", ")}
                         </div>
                       )}
 
-                      <div className="omega-ws-apps-pills">
-                        {ws.apps.map((app, ai) => (
-                          <span key={ai} className="omega-ws-app-pill">
-                            {app}
-                          </span>
-                        ))}
-                      </div>
+                      {ws.apps.length > 0 && (
+                        <div className="omega-ws-apps-pills">
+                          {ws.apps.map((app, ai) => (
+                            <span key={ai} className="omega-ws-app-pill">
+                              {app}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     <div className="omega-ws-card-actions">
@@ -685,37 +705,37 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                         type="button"
                         className="omega-ws-action-btn omega-ws-action-btn--restore"
                         onClick={() => handleRestoreWorkspace(ws.name)}
-                        title={`Restore ${ws.name} workspace`}
+                        title={`Restore ${ws.name}`}
                       >
-                        <IconPlayerPlay size={13} stroke={2} fill="currentColor" className="omega-ws-action-icon" />
+                        <IconPlayerPlay size={13} stroke={1.8} className="omega-ws-action-icon" />
                         <span>Restore</span>
                       </button>
                       <button
                         type="button"
-                        className="omega-ws-action-btn omega-ws-action-btn--edit"
+                        className="omega-ws-action-btn"
                         onClick={() => handleStartEdit(ws)}
-                        title="Edit profile, applications, and window geometry"
+                        title="Edit workspace"
+                        aria-label={`Edit ${ws.name}`}
                       >
-                        <IconPencil size={13} stroke={1.8} className="omega-ws-action-icon" />
-                        <span>Edit</span>
+                        <IconPencil size={13} stroke={1.7} />
                       </button>
                       <button
                         type="button"
-                        className="omega-ws-action-btn omega-ws-action-btn--duplicate"
+                        className="omega-ws-action-btn"
                         onClick={() => handleOpenDuplicate(ws.name)}
-                        title="Duplicate workspace profile"
+                        title="Duplicate workspace"
+                        aria-label={`Duplicate ${ws.name}`}
                       >
-                        <IconCopy size={13} stroke={1.8} className="omega-ws-action-icon" />
-                        <span>Duplicate</span>
+                        <IconCopy size={13} stroke={1.7} />
                       </button>
                       <button
                         type="button"
                         className="omega-ws-action-btn omega-ws-action-btn--danger"
                         onClick={() => handleDeleteWorkspace(ws.name)}
-                        title="Delete workspace profile"
+                        title="Delete workspace"
+                        aria-label={`Delete ${ws.name}`}
                       >
-                        <IconTrash size={13} stroke={1.8} className="omega-ws-action-icon" />
-                        <span>Delete</span>
+                        <IconTrash size={13} stroke={1.7} />
                       </button>
                     </div>
                   </div>
@@ -731,39 +751,47 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
         <div className="omega-ws-body">
           <div className="omega-ws-form-section">
             <div className="omega-ws-form-row">
-              <input
-                className="omega-ws-input omega-ws-input--name"
-                placeholder="Workspace name (e.g. daily_desk)"
-                value={captureName}
-                onChange={(e) => setCaptureName(e.target.value)}
-                autoFocus
-              />
-              <input
-                className="omega-ws-input omega-ws-input--desc"
-                placeholder="Description (e.g. Code, Browser, Docs)"
-                value={captureDesc}
-                onChange={(e) => setCaptureDesc(e.target.value)}
-              />
-              <input
-                className="omega-ws-input omega-ws-input--category"
-                placeholder="Category (e.g. Work, Dev)"
-                value={captureCategory}
-                onChange={(e) => setCaptureCategory(e.target.value)}
-              />
+              <div className="omega-ws-field">
+                <label className="omega-ws-field-label">Workspace name</label>
+                <input
+                  className="omega-ws-input"
+                  placeholder="e.g. daily_desk"
+                  value={captureName}
+                  onChange={(e) => setCaptureName(e.target.value)}
+                  autoFocus
+                />
+              </div>
+              <div className="omega-ws-field">
+                <label className="omega-ws-field-label">Category</label>
+                <input
+                  className="omega-ws-input"
+                  placeholder="e.g. Work, Dev"
+                  value={captureCategory}
+                  onChange={(e) => setCaptureCategory(e.target.value)}
+                />
+              </div>
+              <div className="omega-ws-field">
+                <label className="omega-ws-field-label">Description</label>
+                <input
+                  className="omega-ws-input"
+                  placeholder="Optional"
+                  value={captureDesc}
+                  onChange={(e) => setCaptureDesc(e.target.value)}
+                />
+              </div>
             </div>
           </div>
 
           <div className="omega-ws-section-title">
-            <span>Select Open Applications to Capture ({selectedIndices.size}/{desktopWindows.length})</span>
+            <span>Open windows ({selectedIndices.size} of {desktopWindows.length})</span>
             <div className="omega-ws-section-actions">
               <button
                 type="button"
                 className="omega-ws-link-btn"
                 onClick={() => setSelectedIndices(new Set(desktopWindows.map((_, i) => i)))}
               >
-                Select All
+                Select all
               </button>
-              <span>·</span>
               <button
                 type="button"
                 className="omega-ws-link-btn"
@@ -771,14 +799,14 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
               >
                 Clear
               </button>
-              <span>·</span>
               <button
                 type="button"
                 className="omega-ws-link-btn"
                 onClick={loadDesktopWindows}
                 disabled={loadingCapture}
               >
-                {loadingCapture ? "Scanning..." : "↻ Rescan"}
+                <IconRefresh size={12} stroke={1.8} />
+                <span>{loadingCapture ? "Scanning" : "Rescan"}</span>
               </button>
             </div>
           </div>
@@ -786,11 +814,11 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
           {loadingCapture ? (
             <div className="omega-ws-loading">
               <div className="omega-btn-spinner" />
-              <span>Scanning open application windows...</span>
+              <span>Scanning open windows</span>
             </div>
           ) : desktopWindows.length === 0 ? (
-            <div className="omega-ws-empty-sub">
-              No open application windows detected. Make sure target apps are open on your desktop.
+            <div className="omega-ws-empty-sub" style={{ padding: "4px 8px 6px" }}>
+              No open application windows found. Open the apps you want to capture, then rescan.
             </div>
           ) : (
             <div className="omega-ws-windows-list">
@@ -852,7 +880,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
               onClick={handleSaveCapture}
               disabled={savingCapture || selectedIndices.size === 0 || !captureName.trim()}
             >
-              {savingCapture ? "Saving..." : `Save Workspace (${selectedIndices.size} apps)`}
+              {savingCapture ? "Saving…" : `Save workspace (${selectedIndices.size})`}
             </button>
           </div>
         </div>
@@ -904,32 +932,31 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
 
           {/* Quick Toolbar */}
           <div className="omega-ws-section-title">
-            <span>Configured Applications ({editApps.length})</span>
+            <span>Applications ({editApps.length})</span>
             <div className="omega-ws-section-actions">
               <button
                 type="button"
                 className="omega-ws-link-btn"
                 onClick={handleOpenRecapture}
-                title="Scan current open desktop windows and import them"
+                title="Scan open desktop windows and import them"
               >
-                <IconScreenShare size={13} stroke={1.8} style={{ verticalAlign: "middle", marginRight: 4 }} />
-                <span>Re-capture Desktop State</span>
+                <IconDeviceDesktop size={12} stroke={1.7} />
+                <span>Re-capture</span>
               </button>
-              <span>·</span>
               <button
                 type="button"
                 className="omega-ws-link-btn"
                 onClick={() => setShowAddForm((prev) => !prev)}
               >
-                {showAddForm ? "− Close Add Form" : "+ Add Application"}
+                {showAddForm ? "Close" : "Add app"}
               </button>
             </div>
           </div>
 
           {/* Applications Editor List */}
           {editApps.length === 0 && !showAddForm ? (
-            <div className="omega-ws-empty-sub">
-              No applications configured yet. Click <strong>+ Add Application</strong> or <strong>Re-capture Desktop State</strong>.
+            <div className="omega-ws-empty-sub" style={{ padding: "2px 8px 4px" }}>
+              No applications yet. Use <strong>Add app</strong> or <strong>Re-capture</strong> to import open windows.
             </div>
           ) : (
             <div className="omega-ws-apps-editor-list">
@@ -946,18 +973,18 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                           className="omega-ws-order-btn"
                           disabled={idx === 0}
                           onClick={() => handleMoveApp(idx, "up")}
-                          title="Move app up in launch sequence"
+                          title="Move up in launch order"
                         >
-                          ▲
+                          <IconChevronUp size={12} stroke={1.8} />
                         </button>
                         <button
                           type="button"
                           className="omega-ws-order-btn"
                           disabled={idx === editApps.length - 1}
                           onClick={() => handleMoveApp(idx, "down")}
-                          title="Move app down in launch sequence"
+                          title="Move down in launch order"
                         >
-                          ▼
+                          <IconChevronDown size={12} stroke={1.8} />
                         </button>
                       </div>
 
@@ -984,9 +1011,10 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                           type="button"
                           className="omega-ws-mini-btn"
                           onClick={() => setExpandedAppIdx(isExpanded ? null : idx)}
-                          title={isExpanded ? "Collapse settings" : "Edit details & geometry"}
+                          title={isExpanded ? "Collapse details" : "Edit details and geometry"}
                         >
-                          {isExpanded ? "▲ Collapse" : "✎ Edit Details"}
+                          {isExpanded ? <IconChevronUp size={12} stroke={1.8} /> : <IconChevronDown size={12} stroke={1.8} />}
+                          <span>{isExpanded ? "Collapse" : "Details"}</span>
                         </button>
                         <button
                           type="button"
@@ -994,7 +1022,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                           onClick={() => handleRemoveAppFromEditor(idx)}
                           title="Remove application"
                         >
-                          ✕
+                          <IconX size={13} stroke={1.8} />
                         </button>
                       </div>
                     </div>
@@ -1288,7 +1316,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
               onClick={handleSaveEditor}
               disabled={savingEditor || !editName.trim()}
             >
-              {savingEditor ? "Saving..." : "Save Workspace"}
+              {savingEditor ? "Saving…" : "Save workspace"}
             </button>
           </div>
         </div>
@@ -1302,10 +1330,13 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
               {isRestoring ? (
                 <>
                   <div className="omega-btn-spinner" />
-                  <span>Restoring {progressWs} Workspace...</span>
+                  <span>Restoring workspace</span>
                 </>
               ) : (
-                <span>Workspace Restoration Finished</span>
+                <>
+                  <IconCheck size={15} stroke={1.9} style={{ color: "var(--ok)" }} />
+                  <span>Restore finished</span>
+                </>
               )}
             </div>
             <div className="omega-ws-progress-summary">{progressSummary}</div>
@@ -1318,8 +1349,8 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                 const isRunning = item.status === "already_running";
                 return (
                   <div key={idx} className="omega-ws-progress-item">
-                    <span className="omega-ws-progress-status-icon">
-                      {isRunning ? "✓" : isOk ? "🚀" : "⚠"}
+                    <span className="omega-ws-progress-status-icon" style={{ color: isOk ? "var(--ok)" : "var(--warn)" }}>
+                      {isOk ? <IconCheck size={14} stroke={1.9} /> : <IconAlertTriangle size={14} stroke={1.7} />}
                     </span>
                     <div className="omega-ws-progress-item-text">
                       <div className="omega-ws-progress-item-name">{item.app}</div>
@@ -1351,7 +1382,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
               onClick={() => setView("list")}
               disabled={isRestoring}
             >
-              Done / Return to List
+              Done
             </button>
           </div>
         </div>
@@ -1362,7 +1393,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
         <div className="omega-ws-modal-overlay" onClick={() => setShowRecaptureModal(false)}>
           <div className="omega-ws-modal-card omega-ws-modal-card--wide" onClick={(e) => e.stopPropagation()}>
             <div className="omega-ws-modal-title">
-              <IconScreenShare size={15} stroke={1.8} style={{ marginRight: 6, verticalAlign: "middle", color: "var(--accent)" }} />
+              <IconDeviceDesktop size={15} stroke={1.7} style={{ marginRight: 6, verticalAlign: "middle", color: "var(--text-2)" }} />
               Re-capture Open Desktop Windows
             </div>
             <div className="omega-ws-modal-sub">

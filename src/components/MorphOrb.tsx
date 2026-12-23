@@ -1,11 +1,25 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import {
+  IconFile,
   IconFileText,
+  IconFileSearch,
+  IconAlignLeft,
+  IconBook2,
+  IconMessageCircle,
   IconX,
   IconArrowUp,
   IconCopy,
   IconPlus,
+  IconSearch,
+  IconFolderOpen,
+  IconAlertTriangle,
+  IconArrowRight,
+  IconFileTypePdf,
+  IconFileTypeDoc,
+  IconFileTypeXls,
+  IconFileTypePpt,
 } from "@tabler/icons-react";
+import { ThemeToggle } from "./ThemeToggle";
 import {
   streamChat,
   planAction,
@@ -19,7 +33,6 @@ import {
   type OllamaStatus,
 } from "../api";
 import type { Plan, PlanOutcome, ActiveFileContext, SearchItem } from "../types";
-import { HandoffBeam } from "./handoff-beam";
 
 export interface MorphOrbProps {
   onClose: () => void;
@@ -57,6 +70,35 @@ const DOCUMENT_FOLLOWUP_CHIPS = [
   "Give practical examples",
   "What are the main conclusions?",
 ];
+
+const ACTION_LABELS: Record<string, string> = {
+  analyze: "Analyze",
+  summarize: "Summarize",
+  explain: "Explain",
+  ask: "Question",
+};
+
+function formatSize(bytes: number): string {
+  if (!bytes || bytes <= 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function DocTypeIcon({ name, size = 15 }: { name: string; size?: number }) {
+  const lower = (name || "").toLowerCase();
+  const cls = "mo-doc-type-icon";
+  if (lower.endsWith(".pdf")) return <IconFileTypePdf size={size} stroke={1.7} className={`${cls} tabler-icon--pdf`} />;
+  if (lower.endsWith(".doc") || lower.endsWith(".docx") || lower.endsWith(".rtf") || lower.endsWith(".odt"))
+    return <IconFileTypeDoc size={size} stroke={1.7} className={`${cls} tabler-icon--doc`} />;
+  if (lower.endsWith(".xls") || lower.endsWith(".xlsx") || lower.endsWith(".csv") || lower.endsWith(".tsv"))
+    return <IconFileTypeXls size={size} stroke={1.7} className={`${cls} tabler-icon--xls`} />;
+  if (lower.endsWith(".ppt") || lower.endsWith(".pptx"))
+    return <IconFileTypePpt size={size} stroke={1.7} className={`${cls} tabler-icon--ppt`} />;
+  if (lower.endsWith(".md") || lower.endsWith(".txt") || lower.endsWith(".json"))
+    return <IconFileText size={size} stroke={1.7} className={`${cls} tabler-icon--text`} />;
+  return <IconFile size={size} stroke={1.7} className={cls} />;
+}
 
 export function MorphOrb({
   onClose,
@@ -203,7 +245,7 @@ export function MorphOrb({
     setCopied(false);
     setProgressLabel(`Reading '${targetFile.name}'...`);
 
-    // 1. Transition to orb
+    // 1. Transition to progress view
     setState("morphing-to-orb");
     await new Promise((r) => setTimeout(r, 260));
     setState("thinking");
@@ -310,7 +352,7 @@ export function MorphOrb({
     setCopied(false);
     setProgressLabel("");
 
-    // 1. Transition from pill to orb
+    // 1. Transition from pill to progress view
     setState("morphing-to-orb");
     await new Promise((r) => setTimeout(r, 280));
     setState("thinking");
@@ -497,255 +539,279 @@ export function MorphOrb({
     }
   };
 
+  const pickerHasQuery = pickerSearchQuery.trim() !== "";
+
   return (
     <div className={`mo-wrapper ${state !== "idle" ? "mo-wrapper--active" : ""}`}>
-      {/* ── Simplified Clean Top Header ── */}
+      {/* ── Header: mode, document context, close ── */}
       <div className="mo-top-bar">
-        {activeFile ? (
-          <div className="mo-header-doc" title={activeFile.path}>
-            <IconFileText size={15} stroke={1.8} className="mo-header-doc-icon" />
-            <span className="mo-header-doc-name">{activeFile.name}</span>
-          </div>
-        ) : (
-          <div className="mo-header-doc">
-            <IconFileText size={15} stroke={1.8} className="mo-header-doc-icon" />
-            <span className="mo-header-doc-name">Document Analysis</span>
+        <div className="cmd-mode cmd-mode--ai">
+          <IconMessageCircle size={13} stroke={1.8} />
+          <span>AI</span>
+        </div>
+        {activeFile && (
+          <div className="mo-doc-chip" title={activeFile.path}>
+            <DocTypeIcon name={activeFile.name} size={13} />
+            <span className="mo-doc-name">{activeFile.name}</span>
+            <button
+              type="button"
+              className="mo-doc-clear"
+              onClick={handleClearActiveFile}
+              title="Remove document"
+            >
+              <IconX size={12} stroke={1.8} />
+            </button>
           </div>
         )}
-
         <div className="mo-header-spacer" />
-
-        <button
-          type="button"
-          className="mo-header-close-btn"
-          onClick={onClose}
-          title="Close (Esc)"
-        >
-          <IconX size={15} stroke={2} />
+        <ThemeToggle />
+        <button type="button" className="icon-btn" onClick={onClose} title="Close (Esc)">
+          <IconX size={15} stroke={1.7} />
         </button>
       </div>
 
-      {/* ── 0. FILE PICKER VIEW: When user triggers analyze without file ── */}
+      {/* ── 0. DOCUMENT PICKER ── */}
       {state === "file-picker" && (
-        <div className="mo-picker-stage">
-          <div className="mo-picker-card">
-            <div className="mo-picker-header">
-              <div className="mo-picker-title">
-                <IconFileText size={16} stroke={1.8} className="mo-picker-title-icon" />
-                <span>Select a Document to Analyze</span>
-              </div>
-              <button
-                type="button"
-                className="mo-picker-close-btn"
-                onClick={() => setState("idle")}
-                title="Close"
-              >
-                <IconX size={15} stroke={2} />
-              </button>
+        <div className="mo-panel mo-picker">
+          <div className="mo-panel-head">
+            <div className="mo-panel-title">Analyze a document</div>
+            <div className="mo-panel-sub">
+              Choose a file from your computer, a recent document, or search your files. Supports PDF, DOCX, PPTX, XLSX, TXT, Markdown, and code.
             </div>
+          </div>
 
-            {/* Native Browse Action */}
-            <div className="mo-picker-browse-row">
-              <button
-                type="button"
-                className="mo-browse-btn"
-                onClick={handleBrowseNative}
-              >
-                <span className="mo-browse-icon">📂</span>
-                <span>Browse with Windows File Picker...</span>
-              </button>
-              <div className="mo-picker-hint">Supports PDF, DOCX, PPTX, TXT, Markdown, and code</div>
-            </div>
-
-            {/* Quick Search Input */}
-            <div className="mo-picker-search-wrap">
+          <div className="mo-picker-actions">
+            <button type="button" className="btn btn--secondary" onClick={handleBrowseNative}>
+              <IconFolderOpen size={14} stroke={1.7} />
+              <span>Browse files</span>
+            </button>
+            <div className="mo-picker-search">
+              <IconSearch size={14} stroke={1.7} />
               <input
                 ref={pickerInputRef}
                 className="mo-picker-search-input"
-                placeholder="Search local documents..."
+                placeholder="Search local documents"
                 value={pickerSearchQuery}
                 onChange={(e) => setPickerSearchQuery(e.target.value)}
               />
-              {isSearchingPicker && <div className="omega-btn-spinner" />}
+              {isSearchingPicker && <div className="spinner spinner--sm" />}
             </div>
+          </div>
 
-            {/* Search Results if user searched */}
-            {pickerResults.length > 0 && (
-              <div className="mo-picker-results-section">
-                <div className="mo-picker-section-title">Matching Documents</div>
+          {pickerHasQuery ? (
+            pickerResults.length > 0 ? (
+              <>
+                <div className="mo-panel-label">Matching documents</div>
                 <div className="mo-picker-list">
                   {pickerResults.map((item) => (
-                    <div
+                    <button
                       key={item.id}
-                      className="mo-picker-item"
+                      type="button"
+                      className="mo-list-item"
                       onClick={() => handleSelectFileItem(item.path || item.target || "", item.title)}
                     >
-                      <span className="mo-picker-item-icon">📄</span>
-                      <div className="mo-picker-item-info">
-                        <div className="mo-picker-item-name">{item.title}</div>
-                        <div className="mo-picker-item-sub">{item.path || item.sub}</div>
-                      </div>
-                      <span className="mo-picker-item-action">Select →</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Recent Documents Section */}
-            {pickerResults.length === 0 && recentDocs.length > 0 && (
-              <div className="mo-picker-results-section">
-                <div className="mo-picker-section-title">Recent Documents</div>
-                <div className="mo-picker-list">
-                  {recentDocs.map((doc, idx) => (
-                    <div
-                      key={doc.path + idx}
-                      className="mo-picker-item"
-                      onClick={() => handleSelectFileItem(doc.path, doc.name)}
-                    >
-                      <span className="mo-picker-item-icon">📄</span>
-                      <div className="mo-picker-item-info">
-                        <div className="mo-picker-item-name">{doc.name}</div>
-                        <div className="mo-picker-item-sub">{doc.path}</div>
-                      </div>
-                      <span className="mo-picker-item-size">
-                        {(doc.size_bytes / 1024).toFixed(0)} KB
+                      <span className="mo-list-icon">
+                        <DocTypeIcon name={item.title || item.path || ""} />
                       </span>
-                    </div>
+                      <span className="mo-list-info">
+                        <span className="mo-list-name">{item.title}</span>
+                        <span className="mo-list-sub">{item.path || item.sub}</span>
+                      </span>
+                      <span className="mo-list-meta">Open</span>
+                    </button>
                   ))}
                 </div>
+              </>
+            ) : (
+              <div className="mo-empty">
+                <div className="mo-empty-title">{isSearchingPicker ? "Searching…" : "No matching documents"}</div>
+                <div className="mo-empty-sub">
+                  {isSearchingPicker ? "Looking for local files." : `No local files match "${pickerSearchQuery.trim()}". Try another search or browse your computer.`}
+                </div>
               </div>
-            )}
+            )
+          ) : recentDocs.length > 0 ? (
+            <>
+              <div className="mo-panel-label">Recent documents</div>
+              <div className="mo-picker-list">
+                {recentDocs.map((doc, idx) => (
+                  <button
+                    key={doc.path + idx}
+                    type="button"
+                    className="mo-list-item"
+                    onClick={() => handleSelectFileItem(doc.path, doc.name)}
+                  >
+                    <span className="mo-list-icon">
+                      <DocTypeIcon name={doc.name || doc.path} />
+                    </span>
+                    <span className="mo-list-info">
+                      <span className="mo-list-name">{doc.name}</span>
+                      <span className="mo-list-sub">{doc.path}</span>
+                    </span>
+                    <span className="mo-list-meta">{formatSize(doc.size_bytes)}</span>
+                  </button>
+                ))}
+              </div>
+            </>
+          ) : (
+            <div className="mo-empty">
+              <div className="mo-empty-title">No recent documents</div>
+              <div className="mo-empty-sub">Search for a file above, or browse your computer to pick a document.</div>
+            </div>
+          )}
+
+          <div className="mo-panel-foot">
+            <button type="button" className="btn btn--ghost" onClick={() => setState("idle")}>
+              Back
+            </button>
           </div>
         </div>
       )}
 
-      {/* ── 1. IDLE STATE: Unified Sleek Command Pill ── */}
+      {/* ── 1. IDLE: Command bar + quick actions ── */}
       {state === "idle" && (
         <div className="mo-idle-stage">
-          <HandoffBeam
-            phase="idle"
-            radius={40}
-            reach={13}
-            intensity={0.76}
-            palette="ember"
-            className="omega-search-pill"
-          >
-            <div className="omega-search-row">
-              <div className="omega-input-wrap">
-                <input
-                  ref={inputRef}
-                  className="omega-search-input"
-                  value={inputVal}
-                  onChange={(e) => setInputVal(e.target.value)}
-                  onKeyDown={handleKeyDown}
-                  placeholder={
-                    activeFile
-                      ? `Ask a question about ${activeFile.name}...`
-                      : "Ask anything, or 'summarize this file'"
-                  }
-                  spellCheck={false}
-                  autoFocus
-                />
-              </div>
+          <div className="cmd-bar">
+            <div className="omega-input-wrap">
+              <input
+                ref={inputRef}
+                className="cmd-input"
+                value={inputVal}
+                onChange={(e) => setInputVal(e.target.value)}
+                onKeyDown={handleKeyDown}
+                placeholder={
+                  activeFile
+                    ? `Ask a question about ${activeFile.name}`
+                    : "Ask anything, or \u201Csummarize this file\u201D"
+                }
+                spellCheck={false}
+                autoFocus
+              />
+            </div>
 
-              {inputVal.trim() !== "" && (
-                <button
-                  type="button"
-                  className="omega-clear-btn"
-                  onClick={() => {
-                    setInputVal("");
-                    inputRef.current?.focus();
-                  }}
-                  title="Clear prompt"
-                >
-                  ✕
-                </button>
-              )}
-
+            {inputVal.trim() !== "" && (
               <button
                 type="button"
-                className={`omega-circle-btn omega-circle-btn--send ${inputVal.trim() ? "omega-circle-btn--send-active" : ""}`}
-                onClick={() => handleSubmit()}
-                disabled={!inputVal.trim()}
-                title="Send to Omega AI (Enter)"
+                className="icon-btn"
+                onClick={() => {
+                  setInputVal("");
+                  inputRef.current?.focus();
+                }}
+                title="Clear prompt"
               >
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-                  <line x1="12" y1="19" x2="12" y2="5" />
-                  <polyline points="5 12 12 5 19 12" />
-                </svg>
+                <IconX size={14} stroke={1.7} />
               </button>
-            </div>
-          </HandoffBeam>
+            )}
 
-          {ollamaStatus && ollamaStatus.status !== "ready" && (
-            <div
-              style={{
-                marginTop: 4,
-                padding: "10px 14px",
-                borderRadius: 12,
-                background: "rgba(236, 92, 19, 0.1)",
-                border: "1px solid rgba(236, 92, 19, 0.35)",
-                color: "#f5f6f8",
-                fontSize: 12,
-                lineHeight: 1.45,
-                whiteSpace: "pre-line",
-              }}
+            <button
+              type="button"
+              className={`icon-btn icon-btn--primary ${inputVal.trim() ? "is-ready" : ""}`}
+              onClick={() => handleSubmit()}
+              disabled={!inputVal.trim()}
+              title="Send to Omega AI (Enter)"
             >
-              <strong style={{ color: "#ff9d5c", display: "block", marginBottom: 4 }}>
-                {ollamaStatus.message}
-              </strong>
-              <span style={{ color: "rgba(245, 246, 248, 0.8)" }}>
-                {ollamaStatus.instructions}
-              </span>
+              <IconArrowUp size={15} stroke={1.9} />
+            </button>
+          </div>
+
+          {!backendUp && (
+            <div className="notice">
+              <div className="notice-title">
+                <span className="status-dot status-dot--offline" />
+                <span>Local service offline</span>
+              </div>
+              <div className="notice-body">
+                AI requests and document analysis need the Omega backend. Omega is trying to reconnect.
+              </div>
             </div>
           )}
 
-          {/* Quick operations prompt pills */}
-          <div className="mo-suggestions-wrap">
-            <div className="mo-suggestions-label">
-              {activeFile ? `Document Actions: ${activeFile.name}` : "Quick Operations"}
+          {ollamaStatus && ollamaStatus.status !== "ready" && (
+            <div className="notice notice--warn" role="status">
+              <div className="notice-title">
+                <IconAlertTriangle size={14} stroke={1.7} />
+                <span>{ollamaStatus.message}</span>
+              </div>
+              <div className="notice-body">{ollamaStatus.instructions}</div>
             </div>
-            <div className="mo-suggestion-pills">
+          )}
+
+          <div className="mo-panel mo-suggestions">
+            <div className="mo-panel-label">
+              {activeFile ? "Document actions" : "Quick actions"}
+            </div>
+            <div className="mo-action-list">
               {activeFile ? (
                 <>
                   <button
-                    className="mo-sug-pill"
+                    type="button"
+                    className="mo-action-row mo-action-row--primary"
                     onClick={() => runDocumentAnalysis(activeFile, "analyze", "")}
                   >
-                    <IconFileText size={13} stroke={1.8} />
-                    <span>Analyze {activeFile.name}</span>
+                    <span className="mo-action-icon"><IconFileSearch size={15} stroke={1.7} /></span>
+                    <span className="mo-action-text">
+                      <span className="mo-action-title">Analyze {activeFile.name}</span>
+                      <span className="mo-action-sub">Overview, key points, and structure</span>
+                    </span>
+                    <IconArrowRight size={14} stroke={1.7} className="mo-action-arrow" />
                   </button>
                   <button
-                    className="mo-sug-pill"
-                    onClick={() => runDocumentAnalysis(activeFile, "analyze", "Explain technical terminology")}
+                    type="button"
+                    className="mo-action-row"
+                    onClick={() => runDocumentAnalysis(activeFile, "summarize", "")}
                   >
-                    <IconFileText size={13} stroke={1.8} />
-                    <span>Explain Technical Terms</span>
+                    <span className="mo-action-icon"><IconAlignLeft size={15} stroke={1.7} /></span>
+                    <span className="mo-action-text">
+                      <span className="mo-action-title">Summarize</span>
+                      <span className="mo-action-sub">Short summary of the document</span>
+                    </span>
+                    <IconArrowRight size={14} stroke={1.7} className="mo-action-arrow" />
+                  </button>
+                  <button
+                    type="button"
+                    className="mo-action-row"
+                    onClick={() => runDocumentAnalysis(activeFile, "explain", "Explain technical terminology")}
+                  >
+                    <span className="mo-action-icon"><IconBook2 size={15} stroke={1.7} /></span>
+                    <span className="mo-action-text">
+                      <span className="mo-action-title">Explain technical terms</span>
+                      <span className="mo-action-sub">Plain-language explanations of complex terms</span>
+                    </span>
+                    <IconArrowRight size={14} stroke={1.7} className="mo-action-arrow" />
                   </button>
                 </>
               ) : (
                 <>
                   <button
-                    className="mo-sug-pill"
+                    type="button"
+                    className="mo-action-row mo-action-row--primary"
                     onClick={() => {
                       setCurrentAction("analyze");
                       setState("file-picker");
                     }}
                   >
-                    <IconFileText size={13} stroke={1.8} />
-                    <span>Analyze a document...</span>
+                    <span className="mo-action-icon"><IconFileSearch size={15} stroke={1.7} /></span>
+                    <span className="mo-action-text">
+                      <span className="mo-action-title">Analyze a document</span>
+                      <span className="mo-action-sub">Summarize, explain, or ask questions about a file</span>
+                    </span>
+                    <IconArrowRight size={14} stroke={1.7} className="mo-action-arrow" />
                   </button>
                   {AI_SUGGESTIONS.slice(0, 4).map((sug) => (
                     <button
                       key={sug}
-                      className="mo-sug-pill"
+                      type="button"
+                      className="mo-action-row"
                       onClick={() => {
                         setInputVal(sug);
                         handleSubmit(sug);
                       }}
                     >
-                      <span>{sug}</span>
+                      <span className="mo-action-icon"><IconMessageCircle size={15} stroke={1.7} /></span>
+                      <span className="mo-action-text">
+                        <span className="mo-action-title">{sug}</span>
+                      </span>
+                      <IconArrowRight size={14} stroke={1.7} className="mo-action-arrow" />
                     </button>
                   ))}
                 </>
@@ -755,62 +821,70 @@ export function MorphOrb({
         </div>
       )}
 
-      {/* ── 2. MORPHING & THINKING STATE: Animated 3D Dotted Sphere with Real Stage Feedback ── */}
+      {/* ── 2. THINKING / PROGRESS ── */}
       {(state === "morphing-to-orb" || state === "thinking") && (
-        <div className="mo-thinking-stage">
-          <div className="mo-query-banner">
-            <IconFileText size={15} stroke={1.8} className="mo-query-doc-icon" />
-            <span className="mo-query-text">{activeQuery}</span>
+        <div className="mo-panel mo-thinking">
+          <div className="mo-thinking-query">
+            <span className="mo-thinking-label">{activeFile ? "Document" : "Prompt"}</span>
+            <span className="mo-thinking-text">{activeQuery}</span>
           </div>
-
-          <div className="mo-orb-container">
-            <div className="mo-orb-halo" />
-            <DottedOrbCanvas isThinking={state === "thinking"} />
+          <div className="mo-progress" aria-hidden="true">
+            <div className="mo-progress-bar" />
           </div>
-
-          <div className="mo-status-indicator">
+          <div className="mo-thinking-status">
             <span className="mo-status-dot" />
             <span className="mo-status-label">
-              {progressLabel || `${STATUS_LABELS[statusIndex]}...`}
+              {progressLabel || `${STATUS_LABELS[statusIndex]}…`}
             </span>
           </div>
         </div>
       )}
 
-      {/* ── 3. ANSWER CARD STATE: Clean Desktop Analysis Card ── */}
+      {/* ── 3. ANSWER CARD ── */}
       {(state === "morphing-to-card" || state === "card") && (
         <div className="mo-card-stage">
           <div className="mo-answer-card">
-            {/* Header: Document Query & Title with Minimal Close */}
             <div className="mo-card-header">
-              <div className="mo-card-query">
-                <IconFileText size={15} stroke={1.8} className="mo-card-doc-icon" />
-                <span className="mo-card-query-text">{activeQuery}</span>
+              <div className="mo-card-heading">
+                <div className="mo-card-query">
+                  <span className="mo-card-kicker">
+                    {plan ? "Action" : activeFile ? ACTION_LABELS[currentAction] || "Document" : "Answer"}
+                  </span>
+                  <span className="mo-card-query-text">{activeQuery}</span>
+                </div>
+                {activeFile && (
+                  <div className="mo-card-file" title={activeFile.path}>
+                    <DocTypeIcon name={activeFile.name} size={13} />
+                    <span>{activeFile.name}</span>
+                  </div>
+                )}
               </div>
               <button
                 type="button"
-                className="mo-card-close-btn"
+                className="icon-btn"
                 onClick={onClose}
                 title="Close analysis (Esc)"
               >
-                <IconX size={14} stroke={2} />
+                <IconX size={14} stroke={1.7} />
               </button>
             </div>
 
-            {/* Body: Formatted Text or Plan Steps */}
             <div className="mo-card-body">
               {errorMsg ? (
                 <div className="mo-error-box">
-                  <div className="mo-error-title">⚠ Analysis Failed</div>
-                  <div className="mo-error-msg" style={{ whiteSpace: "pre-line" }}>{errorMsg}</div>
+                  <div className="mo-error-title">
+                    <IconAlertTriangle size={14} stroke={1.7} />
+                    <span>{activeFile ? "Analysis failed" : "Request failed"}</span>
+                  </div>
+                  <div className="mo-error-msg">{errorMsg}</div>
                   {activeFile && (
-                    <div style={{ marginTop: 10 }}>
+                    <div className="mo-error-actions">
                       <button
                         type="button"
-                        className="mo-footer-btn"
+                        className="btn btn--secondary"
                         onClick={() => runDocumentAnalysis(activeFile, currentAction, "")}
                       >
-                        Retry Analysis
+                        Retry analysis
                       </button>
                     </div>
                   )}
@@ -822,7 +896,7 @@ export function MorphOrb({
                     <span className={`mo-risk-chip ${plan.steps.length === 0 ? "mo-risk-chip--safe" : "mo-risk-chip--confirm"}`}>
                       {planOutcomes.length > 0
                         ? (planAllOk ? "Completed" : "Finished with issues")
-                        : "Action confirmation"}
+                        : "Needs confirmation"}
                     </span>
                   </div>
 
@@ -842,7 +916,7 @@ export function MorphOrb({
                             : outcome.status === "executed" ? "mo-step-badge--ok"
                               : "mo-step-badge--fail"
                             }`}>
-                            {!outcome ? "…" : outcome.status === "executed" ? "✓" : "✗"}
+                            {!outcome ? "Pending" : outcome.status === "executed" ? "Done" : "Failed"}
                           </div>
                         </div>
                       );
@@ -850,19 +924,20 @@ export function MorphOrb({
                   </div>
 
                   <div className="mo-plan-actions">
-                    <button className="mo-btn mo-btn--ghost" onClick={handleNewQuestion}>
+                    <button type="button" className="btn btn--ghost" onClick={handleNewQuestion}>
                       Cancel
                     </button>
                     {planOutcomes.length === 0 ? (
                       <button
-                        className="mo-btn mo-btn--primary"
+                        type="button"
+                        className="btn btn--primary"
                         onClick={handleRunConfirmedPlan}
                         disabled={planRunning}
                       >
-                        {planRunning ? "Running..." : "Run Plan"}
+                        {planRunning ? "Running…" : "Run plan"}
                       </button>
                     ) : (
-                      <button className="mo-btn mo-btn--primary" onClick={onClose}>
+                      <button type="button" className="btn btn--primary" onClick={onClose}>
                         Done
                       </button>
                     )}
@@ -873,7 +948,6 @@ export function MorphOrb({
               )}
             </div>
 
-            {/* Follow-up Question Bar for Document Context */}
             {activeFile && (
               <div className="mo-followup-section">
                 <div className="mo-followup-chips">
@@ -892,7 +966,7 @@ export function MorphOrb({
                   <input
                     ref={followUpInputRef}
                     className="mo-followup-input"
-                    placeholder={`Ask a follow-up about ${activeFile.name}...`}
+                    placeholder={`Ask a follow-up about ${activeFile.name}`}
                     value={followUpVal}
                     onChange={(e) => setFollowUpVal(e.target.value)}
                     onKeyDown={handleFollowUpKeyDown}
@@ -910,13 +984,12 @@ export function MorphOrb({
                     disabled={!followUpVal.trim()}
                     title="Send follow-up (Enter)"
                   >
-                    <IconArrowUp size={14} stroke={2.4} />
+                    <IconArrowUp size={14} stroke={1.9} />
                   </button>
                 </div>
               </div>
             )}
 
-            {/* Footer Actions: New Question, Copy, and Esc */}
             <div className="mo-card-footer">
               <button
                 type="button"
@@ -924,8 +997,8 @@ export function MorphOrb({
                 onClick={handleNewQuestion}
                 title="Start a new analysis"
               >
-                <IconPlus size={13} stroke={2} />
-                <span>New Question</span>
+                <IconPlus size={13} stroke={1.8} />
+                <span>New question</span>
               </button>
 
               <div className="mo-footer-spacer" />
@@ -937,8 +1010,8 @@ export function MorphOrb({
                   onClick={handleCopy}
                   title="Copy analysis to clipboard"
                 >
-                  <IconCopy size={13} stroke={1.8} />
-                  <span>{copied ? "Copied!" : "Copy"}</span>
+                  <IconCopy size={13} stroke={1.7} />
+                  <span>{copied ? "Copied" : "Copy"}</span>
                 </button>
               )}
 
@@ -955,141 +1028,6 @@ export function MorphOrb({
         </div>
       )}
     </div>
-  );
-}
-
-// ───────────────────────────────────────────────────────────────────────
-// Dotted 3D Animated AI Sphere (Canvas)
-// ───────────────────────────────────────────────────────────────────────
-function DottedOrbCanvas({ isThinking }: { isThinking: boolean }) {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    let animId: number;
-    let t = 0;
-
-    const numPoints = 210;
-    const points: Array<{ x: number; y: number; z: number; baseR: number }> = [];
-    const goldenRatio = (1 + Math.sqrt(5)) / 2;
-
-    for (let i = 0; i < numPoints; i++) {
-      const theta = (2 * Math.PI * i) / goldenRatio;
-      const y = 1 - (i / (numPoints - 1)) * 2;
-      const radiusAtY = Math.sqrt(Math.max(0, 1 - y * y));
-      const x = Math.cos(theta) * radiusAtY;
-      const z = Math.sin(theta) * radiusAtY;
-      points.push({ x, y, z, baseR: 1.1 + (i % 3) * 0.4 });
-    }
-
-    const sphereRadius = 46;
-    const width = canvas.width;
-    const height = canvas.height;
-    const cx = width / 2;
-    const cy = height / 2;
-    const fov = 220;
-
-    const render = () => {
-      t += 0.024;
-      ctx.clearRect(0, 0, width, height);
-
-      const pulse = 1 + Math.sin(t * 2.5) * 0.09;
-      const glowGrad = ctx.createRadialGradient(cx, cy, 2, cx, cy, sphereRadius * 1.15 * pulse);
-      glowGrad.addColorStop(0, "rgba(168, 85, 247, 0.45)");
-      glowGrad.addColorStop(0.35, "rgba(125, 140, 255, 0.28)");
-      glowGrad.addColorStop(0.75, "rgba(59, 130, 246, 0.12)");
-      glowGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
-      ctx.fillStyle = glowGrad;
-      ctx.beginPath();
-      ctx.arc(cx, cy, sphereRadius * 1.15 * pulse, 0, Math.PI * 2);
-      ctx.fill();
-
-      const rotY = t * 0.85;
-      const rotX = Math.sin(t * 0.45) * 0.35 + 0.15;
-      const cosY = Math.cos(rotY);
-      const sinY = Math.sin(rotY);
-      const cosX = Math.cos(rotX);
-      const sinX = Math.sin(rotX);
-
-      const projected: Array<{ px: number; py: number; pz: number; r: number; alpha: number }> = [];
-
-      for (let i = 0; i < points.length; i++) {
-        const pt = points[i];
-        const wave = Math.sin(t * 3.2 + pt.y * 3.5) * 0.05;
-        const rCurrent = sphereRadius * (1 + wave);
-
-        const x0 = pt.x * rCurrent;
-        const y0 = pt.y * rCurrent;
-        const z0 = pt.z * rCurrent;
-
-        const x1 = x0 * cosY - z0 * sinY;
-        const z1 = z0 * cosY + x0 * sinY;
-
-        const y2 = y0 * cosX - z1 * sinX;
-        const z2 = z1 * cosX + y0 * sinX;
-
-        const scale = fov / (fov + z2);
-        const px = cx + x1 * scale;
-        const py = cy + y2 * scale;
-        const depthNorm = (z2 + sphereRadius) / (2 * sphereRadius);
-        const alpha = Math.max(0.12, Math.min(0.96, depthNorm * 0.88 + 0.1));
-        const r = pt.baseR * scale * (0.75 + depthNorm * 0.65);
-
-        projected.push({ px, py, pz: z2, r, alpha });
-      }
-
-      projected.sort((a, b) => a.pz - b.pz);
-
-      for (let i = 0; i < projected.length; i++) {
-        const p1 = projected[i];
-        if (p1.pz < -8) continue;
-        for (let j = i + 1; j < Math.min(i + 5, projected.length); j++) {
-          const p2 = projected[j];
-          const dx = p1.px - p2.px;
-          const dy = p1.py - p2.py;
-          const distSq = dx * dx + dy * dy;
-          if (distSq < 280) {
-            const dist = Math.sqrt(distSq);
-            const lineAlpha = (1 - dist / 16.7) * 0.14 * p1.alpha;
-            ctx.strokeStyle = `rgba(236, 92, 19, ${lineAlpha})`;
-            ctx.lineWidth = 0.55;
-            ctx.beginPath();
-            ctx.moveTo(p1.px, p1.py);
-            ctx.lineTo(p2.px, p2.py);
-            ctx.stroke();
-          }
-        }
-      }
-
-      for (const p of projected) {
-        ctx.beginPath();
-        ctx.arc(p.px, p.py, Math.max(0.5, p.r), 0, Math.PI * 2);
-        if (p.alpha > 0.65) {
-          ctx.fillStyle = `rgba(255, 235, 220, ${p.alpha})`;
-        } else {
-          ctx.fillStyle = `rgba(255, 122, 46, ${p.alpha})`;
-        }
-        ctx.fill();
-      }
-
-      animId = requestAnimationFrame(render);
-    };
-
-    render();
-    return () => cancelAnimationFrame(animId);
-  }, [isThinking]);
-
-  return (
-    <canvas
-      ref={canvasRef}
-      width={136}
-      height={136}
-      className="mo-canvas-orb"
-    />
   );
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback, useMemo } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -8,7 +8,8 @@ import {
 } from "./api";
 import type { SearchItem, HotkeyConfig, InteractionMode, WebSuggestion, ActiveFileContext } from "./types";
 import { MorphOrb } from "./components/MorphOrb";
-import { HandoffBeam, type BeamPhase } from "./components/handoff-beam";
+import { ThemeToggle } from "./components/ThemeToggle";
+import { initTheme } from "./theme";
 import { WorkspaceView, type WorkspaceSubView } from "./components/WorkspaceView";
 import {
   IconFileTypePdf,
@@ -21,12 +22,16 @@ import {
   IconWorld,
   IconClock,
   IconSettings,
-  IconBolt,
-  IconLayoutDashboard,
+  IconTerminal2,
+  IconStack2,
   IconAppWindow,
-  IconSparkles,
+  IconMessageCircle,
   IconSearch,
   IconBookmark,
+  IconMicrophone,
+  IconArrowUp,
+  IconX,
+  IconCornerDownLeft,
 } from "@tabler/icons-react";
 
 export default function App() {
@@ -79,14 +84,6 @@ export default function App() {
   const audioCtxRef = useRef<AudioContext | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const speechRecRef = useRef<any>(null);
-
-  // ── HandoffBeam Phase ─────────────────────────────────────────────
-  const beamPhase: BeamPhase = useMemo(() => {
-    if (isListening) return "listening";
-    if (isSpeaking) return "speaking";
-    if (isLaunchingWeb || isFetchingSuggestions) return "thinking";
-    return "idle";
-  }, [isListening, isSpeaking, isLaunchingWeb, isFetchingSuggestions]);
 
   // ── boot & listeners ──────────────────────────────────────────────
   useEffect(() => {
@@ -1012,91 +1009,81 @@ export default function App() {
           className="omega-shell"
           onClick={(e) => e.stopPropagation()}
         >
-          {/* ─── COMMAND BAR / SEARCH PILL WITH 21ST.DEV HANDOFF BEAM ─── */}
-          <HandoffBeam
-            phase={beamPhase}
-            analyser={audioAnalyser}
-            radius={40}
-            reach={13}
-            intensity={0.76}
-            palette={mode === "web" ? "emerald" : "ember"}
-            className="omega-search-pill"
-          >
-            <div className="omega-search-row">
-              <div className="omega-input-wrap">
-                <input
-                  ref={inputRef}
-                  className="omega-search-input"
-                  value={query}
-                  placeholder={mode === "web" ? "Search Google or type a URL" : "Ask anything"}
-                  onChange={(e) => onQueryChange(e.target.value)}
-                  onKeyDown={onKey}
-                  spellCheck={false}
-                  autoFocus
-                />
-                {!isAi && inlineSuffix && mode === "web" && (
-                  <div className="omega-inline-ghost-text" aria-hidden="true">
-                    <span className="omega-invisible-prefix">{query}</span>
-                    <span className="omega-ghost-suffix">{inlineSuffix}</span>
-                  </div>
-                )}
-              </div>
-
-              {query.trim() !== "" && (
-                <button
-                  type="button"
-                  className="omega-clear-btn"
-                  onClick={() => {
-                    setQuery("");
-                    setWebSuggestions([]);
-                    setLauncherResults([]);
-                    setInlineSuffix("");
-                    setIsDropdownDismissed(false);
-                    workspaceViewConfigRef.current = null;
-                    setWorkspaceViewConfig(null);
-                    inputRef.current?.focus();
-                  }}
-                  title="Clear query (Esc)"
-                >
-                  ✕
-                </button>
-              )}
-
-              {/* Microphone Button (Circular Dark-Grey) */}
-              <button
-                type="button"
-                className={`omega-circle-btn omega-circle-btn--mic ${isListening ? "omega-circle-btn--listening" : ""}`}
-                onClick={toggleVoiceInput}
-                title={isListening ? "Listening to microphone... Click to stop" : "Voice input"}
-              >
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
-                  <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-                  <line x1="12" y1="19" x2="12" y2="22" />
-                </svg>
-                {isListening && <span className="omega-voice-pulse-ring" />}
-              </button>
-
-              {/* Send Button (Circular Dark-Grey with Upward Arrow) */}
-              <button
-                type="button"
-                className={`omega-circle-btn omega-circle-btn--send ${query.trim() ? "omega-circle-btn--send-active" : ""}`}
-                onClick={() => handleEnter()}
-                title="Search or Open (Enter)"
-              >
-                {(isLaunchingWeb || isFetchingSuggestions) ? (
-                  <div className="omega-btn-spinner" />
-                ) : (
-                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-                    <line x1="12" y1="19" x2="12" y2="5" />
-                    <polyline points="5 12 12 5 19 12" />
-                  </svg>
-                )}
-              </button>
+          {/* ─── COMMAND BAR ─── */}
+          <div className="cmd-bar">
+            <div
+              className={`cmd-mode ${mode === "web" ? "cmd-mode--web" : ""}`}
+              title={mode === "web" ? "Web mode · Ctrl+Shift+Space" : "Search mode · Ctrl+Space"}
+            >
+              {mode === "web" ? <IconWorld size={13} stroke={1.8} /> : <IconSearch size={13} stroke={1.8} />}
+              <span>{mode === "web" ? "Web" : "Search"}</span>
             </div>
-          </HandoffBeam>
 
-          {/* ─── DROPDOWN PANEL FOR SUGGESTIONS / RESULTS (Expands Downwards) ─── */}
+            <div className="omega-input-wrap">
+              <input
+                ref={inputRef}
+                className="cmd-input"
+                value={query}
+                placeholder={mode === "web" ? "Search the web or enter a URL" : "Search apps, files, and commands"}
+                onChange={(e) => onQueryChange(e.target.value)}
+                onKeyDown={onKey}
+                spellCheck={false}
+                autoFocus
+              />
+              {inlineSuffix && mode === "web" && (
+                <div className="omega-inline-ghost-text" aria-hidden="true">
+                  <span className="omega-invisible-prefix">{query}</span>
+                  <span className="omega-ghost-suffix">{inlineSuffix}</span>
+                </div>
+              )}
+            </div>
+
+            {query.trim() !== "" && (
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => {
+                  setQuery("");
+                  setWebSuggestions([]);
+                  setLauncherResults([]);
+                  setInlineSuffix("");
+                  setIsDropdownDismissed(false);
+                  workspaceViewConfigRef.current = null;
+                  setWorkspaceViewConfig(null);
+                  inputRef.current?.focus();
+                }}
+                title="Clear query (Esc)"
+              >
+                <IconX size={14} stroke={1.7} />
+              </button>
+            )}
+
+            <button
+              type="button"
+              className={`icon-btn ${isListening ? "icon-btn--listening" : ""}`}
+              style={{ position: "relative" }}
+              onClick={toggleVoiceInput}
+              title={isListening ? "Listening to microphone. Click to stop." : "Voice input"}
+            >
+              <IconMicrophone size={15} stroke={1.7} />
+              {isListening && <span className="omega-voice-pulse-ring" />}
+            </button>
+
+            <button
+              type="button"
+              className={`icon-btn icon-btn--primary ${query.trim() ? "is-ready" : ""}`}
+              onClick={() => handleEnter()}
+              title="Open (Enter)"
+            >
+              {(isLaunchingWeb || isFetchingSuggestions) ? (
+                <div className="spinner" />
+              ) : (
+                <IconArrowUp size={15} stroke={1.9} />
+              )}
+            </button>
+          </div>
+
+          {/* ─── RESULTS PANEL ─── */}
           {hasExpandedContent && (
             <div
               className={`omega-dropdown-panel ${workspaceViewConfig?.isOpen ? "omega-dropdown-panel--workspace" : ""}`}
@@ -1119,7 +1106,7 @@ export default function App() {
                       webSuggestions.map((item, i) => (
                         <div
                           key={(item.url || item.query || item.title) + i}
-                          className={`result-item ${i === selectedIndex ? "result-item--selected" : ""}`}
+                          className={`result-item ${i === selectedIndex ? "is-selected" : ""}`}
                           onClick={() => {
                             if (item.type === "app") {
                               activateItem({
@@ -1146,17 +1133,14 @@ export default function App() {
                             <div className="result-title">
                               {renderHighlightedSuggestion(item.title || item.query, userTypedWebQueryRef.current || query)}
                             </div>
-                            {item.domain && (
-                              <div className="result-sub">{item.domain}</div>
-                            )}
-                            {item.sub && !item.domain && (
-                              <div className="result-sub">{item.sub}</div>
+                            {(item.domain || item.sub) && (
+                              <div className="result-sub">{item.domain || item.sub}</div>
                             )}
                           </div>
-                          <div className={`result-kind ${badgeClassFor(item.type)}`}>
-                            {badgeLabelFor(item.type, "web")}
+                          <div className="result-kind">{badgeLabelFor(item.type, "web")}</div>
+                          <div className="enter-hint">
+                            <IconCornerDownLeft size={12} stroke={1.8} />
                           </div>
-                          <div className="enter-hint">↵</div>
                         </div>
                       ))
                     ) : (
@@ -1164,7 +1148,7 @@ export default function App() {
                         launcherResults.map((item, i) => (
                           <div
                             key={item.id + i}
-                            className={`result-item ${i === selectedIndex ? "result-item--selected" : ""}`}
+                            className={`result-item ${i === selectedIndex ? "is-selected" : ""}`}
                             onClick={() => activateItem(item)}
                             onMouseDown={(e) => {
                               e.preventDefault();
@@ -1188,13 +1172,13 @@ export default function App() {
                             </div>
                             {item.type === "file" && (item.path || item.target) && (
                               <div
-                                className="result-action-chips"
+                                className="result-chips"
                                 onClick={(e) => e.stopPropagation()}
                                 onMouseDown={(e) => e.stopPropagation()}
                               >
                                 <button
                                   type="button"
-                                  className="result-action-chip"
+                                  className="result-chip"
                                   title={`Analyze ${item.title} with local AI`}
                                   onClick={() => startFileAnalysis(item, "analyze")}
                                 >
@@ -1204,13 +1188,13 @@ export default function App() {
                             )}
                             {item.type === "workspace" && (
                               <div
-                                className="result-action-chips"
+                                className="result-chips"
                                 onClick={(e) => e.stopPropagation()}
                                 onMouseDown={(e) => e.stopPropagation()}
                               >
                                 <button
                                   type="button"
-                                  className="result-action-chip"
+                                  className="result-chip"
                                   title={`Restore ${item.title}`}
                                   onClick={() => {
                                     setWorkspaceViewConfig({
@@ -1224,7 +1208,7 @@ export default function App() {
                                 </button>
                                 <button
                                   type="button"
-                                  className="result-action-chip"
+                                  className="result-chip"
                                   title="Manage workspaces"
                                   onClick={() => {
                                     setWorkspaceViewConfig({ isOpen: true, view: "list" });
@@ -1234,48 +1218,53 @@ export default function App() {
                                 </button>
                               </div>
                             )}
-                            <div className={`result-kind ${badgeClassFor(item.type)}`}>
-                              {badgeLabelFor(item.type, "launcher")}
+                            <div className="result-kind">{badgeLabelFor(item.type, "launcher")}</div>
+                            <div className="enter-hint">
+                              <IconCornerDownLeft size={12} stroke={1.8} />
                             </div>
-                            <div className="enter-hint">↵</div>
                           </div>
                         ))
                       ) : (
                         <div className="omega-empty-state">
                           <div className="omega-empty-title">
-                            {backendUp ? "No local results found" : "Omega backend offline"}
+                            {backendUp ? "No results" : "Local service offline"}
                           </div>
                           <div className="omega-empty-sub">
                             {backendUp
-                              ? `No local files, folders, applications, or commands matched "${query}"`
-                              : "Connecting to local desktop search service on port 8000..."}
+                              ? `No apps, files, folders, or commands match "${query}".`
+                              : "Omega is connecting to the local search service. Try again in a moment."}
                           </div>
                         </div>
                       )
                     )}
                   </div>
 
-                  {/* ─── FOOTER (Keyboard hints bar) ─── */}
+                  {/* ─── FOOTER ─── */}
                   <div className="footer">
+                    <div className="footer-status">
+                      <span className={`status-dot ${backendUp ? "status-dot--ok" : "status-dot--offline"}`} />
+                      <span>{backendUp ? "Local search ready" : "Service offline"}</span>
+                    </div>
                     <div className="footer-hints">
                       <span className="footer-hint">
                         <kbd className="kbd">↑↓</kbd>
-                        <span className="footer-hint-text">navigate</span>
+                        <span>navigate</span>
                       </span>
                       {mode === "web" && inlineSuffix && (
                         <span className="footer-hint">
                           <kbd className="kbd">Tab</kbd>
-                          <span className="footer-hint-text">autocomplete</span>
+                          <span>autocomplete</span>
                         </span>
                       )}
                       <span className="footer-hint">
                         <kbd className="kbd">↵</kbd>
-                        <span className="footer-hint-text">{mode === "web" ? "open / search" : "open"}</span>
+                        <span>{mode === "web" ? "open / search" : "open"}</span>
                       </span>
                       <span className="footer-hint">
                         <kbd className="kbd">Esc</kbd>
-                        <span className="footer-hint-text">close</span>
+                        <span>close</span>
                       </span>
+                      <ThemeToggle />
                     </div>
                   </div>
                 </>
@@ -1285,60 +1274,29 @@ export default function App() {
         </div>
       )}
       {toast && (
-        <div className="toast" style={{ whiteSpace: "pre-line", textAlign: "left", maxWidth: "90vw" }}>{toast}</div>
+        <div className="toast" style={{ whiteSpace: "pre-line", maxWidth: "90vw" }}>{toast}</div>
       )}
     </div>
   );
 }
 
 function iconClassFor(item: SearchItem | WebSuggestion): string {
-  const type = item.type;
-  if (type === "app") {
-    return "result-icon--app";
-  }
-  switch (type) {
-    case "history": return "web-history-icon";
-    case "bookmark": return "web-bookmark-icon";
-    case "url": return "web-url-icon";
-    case "file": return "item-file-icon";
-    case "folder": return "item-folder-icon";
-    case "action": return "item-action-icon";
-    case "settings": return "item-settings-icon";
-    case "workspace": return "item-workspace-icon";
-    case "ai": return "item-ai-icon";
-    default: return "web-search-icon";
-  }
-}
-
-function badgeClassFor(type: string): string {
-  switch (type) {
-    case "history": return "result-kind--visited";
-    case "bookmark": return "result-kind--bookmark";
-    case "app": return "result-kind--app";
-    case "url": return "result-kind--url";
-    case "file": return "result-kind--file";
-    case "folder": return "result-kind--folder";
-    case "action": return "result-kind--action";
-    case "settings": return "result-kind--settings";
-    case "workspace": return "result-kind--workspace";
-    case "ai": return "result-kind--ai";
-    default: return "result-kind--google";
-  }
+  return item.type === "app" ? "result-icon--app" : "";
 }
 
 function badgeLabelFor(type: string, currentMode: InteractionMode): string {
   switch (type) {
-    case "history": return "visited";
+    case "history": return "history";
     case "bookmark": return "bookmark";
     case "app": return "app";
-    case "url": return "open";
+    case "url": return "url";
     case "file": return "file";
     case "folder": return "folder";
     case "action": return "command";
     case "settings": return "system";
-    case "workspace": return "project";
+    case "workspace": return "workspace";
     case "ai": return "ai";
-    default: return currentMode === "web" ? "google" : "search";
+    default: return currentMode === "web" ? "web" : "search";
   }
 }
 
@@ -1351,7 +1309,7 @@ function ResultAppIcon({ item }: { item: SearchItem | WebSuggestion }) {
       : null;
 
   if (!iconSrc || imgError) {
-    return <IconAppWindow size={18} stroke={1.8} className="tabler-result-icon tabler-icon--app" />;
+    return <IconAppWindow size={17} stroke={1.7} className="tabler-result-icon tabler-icon--app" />;
   }
 
   return (
@@ -1377,16 +1335,16 @@ function renderItemIcon(item: SearchItem | WebSuggestion) {
   if (type === "file") {
     const rawTarget = (item.path || item.target || ("file_name" in item && item.file_name) || item.title || "").toLowerCase();
     if (rawTarget.endsWith(".pdf")) {
-      return <IconFileTypePdf size={18} stroke={1.8} className="tabler-result-icon tabler-icon--pdf" />;
+      return <IconFileTypePdf size={17} stroke={1.7} className="tabler-result-icon tabler-icon--pdf" />;
     }
     if (rawTarget.endsWith(".doc") || rawTarget.endsWith(".docx") || rawTarget.endsWith(".rtf") || rawTarget.endsWith(".odt")) {
-      return <IconFileTypeDoc size={18} stroke={1.8} className="tabler-result-icon tabler-icon--doc" />;
+      return <IconFileTypeDoc size={17} stroke={1.7} className="tabler-result-icon tabler-icon--doc" />;
     }
     if (rawTarget.endsWith(".xls") || rawTarget.endsWith(".xlsx") || rawTarget.endsWith(".csv") || rawTarget.endsWith(".tsv")) {
-      return <IconFileTypeXls size={18} stroke={1.8} className="tabler-result-icon tabler-icon--xls" />;
+      return <IconFileTypeXls size={17} stroke={1.7} className="tabler-result-icon tabler-icon--xls" />;
     }
     if (rawTarget.endsWith(".ppt") || rawTarget.endsWith(".pptx")) {
-      return <IconFileTypePpt size={18} stroke={1.8} className="tabler-result-icon tabler-icon--ppt" />;
+      return <IconFileTypePpt size={17} stroke={1.7} className="tabler-result-icon tabler-icon--ppt" />;
     }
     if (
       rawTarget.endsWith(".txt") ||
@@ -1399,53 +1357,53 @@ function renderItemIcon(item: SearchItem | WebSuggestion) {
       rawTarget.endsWith(".rs") ||
       rawTarget.endsWith(".log")
     ) {
-      return <IconFileText size={18} stroke={1.8} className="tabler-result-icon tabler-icon--text" />;
+      return <IconFileText size={17} stroke={1.7} className="tabler-result-icon tabler-icon--text" />;
     }
-    return <IconFile size={18} stroke={1.8} className="tabler-result-icon" />;
+    return <IconFile size={17} stroke={1.7} className="tabler-result-icon" />;
   }
 
   // 3. Folders
   if (type === "folder") {
-    return <IconFolder size={18} stroke={1.8} className="tabler-result-icon tabler-icon--folder" />;
+    return <IconFolder size={17} stroke={1.7} className="tabler-result-icon tabler-icon--folder" />;
   }
 
   // 4. System Settings
   if (type === "settings") {
-    return <IconSettings size={18} stroke={1.8} className="tabler-result-icon tabler-icon--settings" />;
+    return <IconSettings size={17} stroke={1.7} className="tabler-result-icon tabler-icon--settings" />;
   }
 
   // 5. Actions / Commands
   if (type === "action") {
-    return <IconBolt size={18} stroke={1.8} className="tabler-result-icon tabler-icon--action" />;
+    return <IconTerminal2 size={17} stroke={1.7} className="tabler-result-icon tabler-icon--action" />;
   }
 
   // 6. Workspaces
   if (type === "workspace") {
-    return <IconLayoutDashboard size={18} stroke={1.8} className="tabler-result-icon tabler-icon--workspace" />;
+    return <IconStack2 size={17} stroke={1.7} className="tabler-result-icon tabler-icon--workspace" />;
   }
 
   // 7. Search History
   if (type === "history") {
-    return <IconClock size={18} stroke={1.8} className="tabler-result-icon tabler-icon--history" />;
+    return <IconClock size={17} stroke={1.7} className="tabler-result-icon tabler-icon--history" />;
   }
 
   // 8. Bookmarks
   if (type === "bookmark") {
-    return <IconBookmark size={18} stroke={1.8} className="tabler-result-icon tabler-icon--bookmark" />;
+    return <IconBookmark size={17} stroke={1.7} className="tabler-result-icon tabler-icon--bookmark" />;
   }
 
   // 9. URLs / Domains / Web Search
   if (type === "url" || ("domain" in item && Boolean(item.domain))) {
-    return <IconWorld size={18} stroke={1.8} className="tabler-result-icon tabler-icon--url" />;
+    return <IconWorld size={17} stroke={1.7} className="tabler-result-icon tabler-icon--url" />;
   }
 
   // 10. AI Actions
   if (type === "ai") {
-    return <IconSparkles size={18} stroke={1.8} className="tabler-result-icon tabler-icon--ai" />;
+    return <IconMessageCircle size={17} stroke={1.7} className="tabler-result-icon tabler-icon--ai" />;
   }
 
   // Default fallback for search suggestions
-  return <IconSearch size={18} stroke={1.8} className="tabler-result-icon" />;
+  return <IconSearch size={17} stroke={1.7} className="tabler-result-icon" />;
 }
 
 function renderHighlightedSuggestion(suggestion?: string, query?: string) {
@@ -1468,18 +1426,5 @@ function renderHighlightedSuggestion(suggestion?: string, query?: string) {
   );
 }
 
-function iconFor(item: SearchItem): string {
-  switch (item.type) {
-    case "app": return "⬡";
-    case "file": return "≡";
-    case "folder": return "▦";
-    case "workspace": return "◈";
-    case "settings": return "⚙";
-    case "action": return "⚡";
-    case "ai": return "✦";
-    case "history": return "◷";
-    default: return "•";
-  }
-}
-
+initTheme();
 createRoot(document.getElementById("root")!).render(<App />);
