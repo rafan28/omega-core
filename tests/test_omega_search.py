@@ -179,3 +179,38 @@ class TestHistory:
         assert undo_res["success"]
         assert os.path.exists(str(base))
         h.close()
+
+
+def test_uwp_scan_suppresses_console_window(tmp_path, monkeypatch):
+    """Ensure UWP StartApps scan passes CREATE_NO_WINDOW and SW_HIDE on Windows."""
+    import subprocess
+    from unittest.mock import MagicMock
+    import omega.search.service as svc_mod
+
+    cache_file = tmp_path / "start_apps_cache.json"
+    monkeypatch.setattr(svc_mod, "_START_APPS_CACHE", str(cache_file))
+
+    captured = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["kwargs"] = kwargs
+        m = MagicMock()
+        m.stdout = '[{"Name": "Calculator", "AppID": "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"}]'
+        return m
+
+    monkeypatch.setattr(svc_mod.subprocess, "run", fake_run)
+
+    s = _svc(tmp_path)
+    s._scan_uwp_apps()
+
+    assert captured["cmd"][0] == "powershell"
+    assert "-WindowStyle" in captured["cmd"] and "Hidden" in captured["cmd"]
+    if svc_mod.sys.platform == "win32":
+        assert captured["kwargs"].get("creationflags", 0) & getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        si = captured["kwargs"].get("startupinfo")
+        assert si is not None
+        assert si.dwFlags & subprocess.STARTF_USESHOWWINDOW
+        assert si.wShowWindow == subprocess.SW_HIDE
+    assert len(s.uwp_apps) == 1
+    assert cache_file.exists()

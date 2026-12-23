@@ -11,6 +11,7 @@ Ported from the PyQt6 overlay's DesktopSearchEngine and upgraded:
 
 import os
 import re
+import sys
 import time
 import subprocess
 import json
@@ -422,10 +423,28 @@ class SearchService:
                         data = json.load(f)
                     self.uwp_apps = data
                     return
+            run_kwargs = {
+                "capture_output": True,
+                "text": True,
+                "timeout": 20,
+            }
+            if sys.platform == "win32":
+                run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+                si = subprocess.STARTUPINFO()
+                si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                si.wShowWindow = subprocess.SW_HIDE
+                run_kwargs["startupinfo"] = si
             out = subprocess.run(
-                ["powershell", "-NoProfile", "-Command",
-                 "Get-StartApps | ConvertTo-Json -Compress"],
-                capture_output=True, text=True, timeout=20,
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    "Get-StartApps | ConvertTo-Json -Compress",
+                ],
+                **run_kwargs,
             )
             entries = json.loads(out.stdout) if out.stdout else []
             if isinstance(entries, dict):
